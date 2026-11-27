@@ -101,6 +101,24 @@ def _room_number(floor: str | None) -> str:
     return re.split(r"[(（\s]", text, maxsplit=1)[0].strip()
 
 
+def _is_hidden(value) -> bool:
+    """Is 項目非表示 ticked?
+
+    ACF returns an unticked checkbox as "" on listings saved before the field
+    existed and as [] on ones saved since — 463 and 254 of them respectively.
+    Comparing str(value) with "" therefore read [] as "[]", so a quarter of the
+    un-hidden listings counted as hidden. Only a value with something in it
+    means ticked.
+    """
+    if value is None:
+        return False
+    if isinstance(value, (list, tuple, set)):
+        return any(str(v).strip() for v in value)
+    if isinstance(value, bool):
+        return value
+    return bool(str(value).strip())
+
+
 def _norm_address(address: str) -> str:
     """Compare addresses without being tripped by spacing or digit width."""
     return re.sub(r"[\s　]", "", unicodedata.normalize("NFKC", address or ""))
@@ -388,6 +406,7 @@ class WordPressClient:
         all_slugs.add(self._tcfg.get("train_line", "train"))
         all_slugs.add(self._tcfg.get("area", "area"))
         all_slugs.add(self._tcfg.get("building_type", "building"))
+        all_slugs.add(self._tcfg.get("display_condition", "display_condition"))
         all_slugs.add(_BUILDNAME_TAX)
         for s in self._tcfg.get("category", []):
             all_slugs.add(s)
@@ -485,12 +504,6 @@ class WordPressClient:
             val = acf.get(field_name, default)
             return default if val is None else val
 
-        # ── Vacancy ──────────────────────────────────────────────────────────
-        # acf.display_none == "" means the property is actively listed (vacant)
-        vacancy_val = str(acf_get("vacancy_status", "MISSING")).strip()
-        available_val = self._fcfg.get("vacancy_available_value", "")
-        is_vacant = (vacancy_val == available_val)
-
         # ── Commission-free ──────────────────────────────────────────────────
         # "仲介手数料０円" lives in condition2/cat2 category taxonomies (not economical)
         cf_term = self._fcfg.get("commission_free_term", "仲介手数料０円")
@@ -500,6 +513,19 @@ class WordPressClient:
             ids = raw.get(slug, []) or []
             cache = self._term_cache.get(slug, {})
             return [cache[i] for i in ids if i in cache]
+
+        # ── Vacancy ──────────────────────────────────────────────────────────
+        # Both of the operator's actions are read. 項目非表示 alone said 463
+        # listings were vacant where 表示条件 said 234, and neither field is
+        # reliable by itself.
+        hidden = _is_hidden(acf_get("vacancy_status", ""))
+        dc_slug = self._tcfg.get("display_condition", "display_condition")
+        vac_term = self._fcfg.get("vacancy_term", "空室のお部屋のみ")
+        listed_vacant = vac_term in tax_names(dc_slug)
+        is_vacant = listed_vacant and not hidden
+        # Marked vacant yet hidden: the two settings contradict each other, so
+        # the listing is neither offered nor silently treated as taken.
+        vacancy_mismatch = listed_vacant and hidden
 
         train_slug = self._tcfg.get("train_line", "train")
         train_names = tax_names(train_slug)
@@ -535,6 +561,7 @@ class WordPressClient:
                         else (train_names[0] if train_names else "")),
             stations=station_names,
             train_lines=line_names,
+            vacancy_mismatch=vacancy_mismatch,
             city=area_names[0] if area_names else "",
             walk_minutes=walk_minutes,
             category=list(dict.fromkeys(cat_names)),   # deduplicate, preserve order

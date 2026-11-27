@@ -652,6 +652,20 @@ class InquiryProcessor:
                             prop.is_vacant, fresh.is_vacant)
             prop = fresh
 
+        # 表示条件 says vacant, 項目非表示 says hide it. Nothing in the listing
+        # settles which the operator meant, and the mail has to assert one or
+        # the other, so neither is assumed.
+        if prop.vacancy_mismatch:
+            logger.error("Listing %s (%s) is marked 空室 and 項目非表示 at once "
+                         "— holding inquiry %s rather than guessing its vacancy",
+                         prop.wp_id, prop.building_name or prop.name, inquiry.id)
+            self._flag_for_review(
+                inquiry,
+                f"物件ID{prop.wp_id}「{prop.building_name or prop.name}」は"
+                f"表示条件「空室のお部屋のみ」と「項目非表示」が同時に設定されており、"
+                f"空室状況を判断できません（WordPressの設定をご確認ください）")
+            return None, None
+
         # Record which listing this inquiry was matched to. A follow-up resolves
         # the property again from the row alone, and the row kept only the name
         # the portal sent — so an inquiry matched here by attributes or by

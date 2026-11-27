@@ -59,6 +59,10 @@ class Property:
     # lines really does sit on both, so scoring reads these instead.
     stations: list[str] = field(default_factory=list)
     train_lines: list[str] = field(default_factory=list)
+    # 表示条件「空室のお部屋のみ」 ticked while 項目非表示 is also ticked. The two
+    # settings contradict each other, so the listing is withheld rather than
+    # read either way, and an inquiry that lands on it is held for a human.
+    vacancy_mismatch: bool = False
 
     @property
     def rent_total(self) -> int:

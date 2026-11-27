@@ -97,9 +97,10 @@ class TestRefetchOne(unittest.TestCase):
         from src.integrations.wp_client import WordPressClient
         self.wp = WordPressClient.__new__(WordPressClient)
         self.wp._fcfg = {"vacancy_status": "display_none",
-                         "vacancy_available_value": ""}
-        self.wp._tcfg = {}
-        self.wp._term_cache = {}
+                         "vacancy_available_value": "",
+                         "vacancy_term": "空室のお部屋のみ"}
+        self.wp._tcfg = {"display_condition": "display_condition"}
+        self.wp._term_cache = {"display_condition": {27: "空室のお部屋のみ"}}
 
     def test_an_empty_id_makes_no_request(self):
         self.wp._get = MagicMock()
@@ -117,10 +118,21 @@ class TestRefetchOne(unittest.TestCase):
     def test_a_listed_property_reads_as_vacant(self):
         self.wp._get = MagicMock(return_value={
             "id": 4801, "title": {"rendered": "日常から少し離れて"},
-            "link": "https://x/", "acf": {"display_none": ""}})
+            "link": "https://x/", "acf": {"display_none": ""},
+            "display_condition": [27]})
         p = self.wp.refetch_one(4801)
         self.assertIsNotNone(p)
         self.assertTrue(p.is_vacant)
+
+    def test_a_reread_sees_the_room_taken(self):
+        """The operator's two actions, as they make them when a room goes."""
+        self.wp._get = MagicMock(return_value={
+            "id": 4801, "title": {"rendered": "日常から少し離れて"},
+            "link": "https://x/", "acf": {"display_none": ["on"]},
+            "display_condition": []})
+        p = self.wp.refetch_one(4801)
+        self.assertFalse(p.is_vacant)
+        self.assertFalse(p.vacancy_mismatch)
 
 
 if __name__ == "__main__":

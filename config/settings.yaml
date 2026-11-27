@@ -37,9 +37,15 @@ wordpress:
   app_password: "${WP_APP_PASSWORD}"
   # ACF field names (confirmed by probing /wp-json/wp/v2/estate)
   fields:
-    # Vacancy: acf.display_none == "" means the property is listed (vacant)
-    vacancy_status: "display_none"
-    vacancy_available_value: ""       # empty string = available/listed
+    # Vacancy is the operator's two deliberate actions when a room is taken:
+    # they clear 表示条件「空室のお部屋のみ」 and tick 項目非表示. Both are read,
+    # because either alone has been wrong in the live data — 236 listings were
+    # un-hidden without being marked 空室, and 7 were marked 空室 while hidden.
+    # A listing marked 空室 *and* hidden is a contradiction, not a vacancy: it
+    # is withheld and reported rather than guessed at.
+    vacancy_status: "display_none"    # 項目非表示 (the hide-the-fields checkbox)
+    vacancy_available_value: ""       # retained for older snapshots; see _is_hidden
+    vacancy_term: "空室のお部屋のみ"   # 表示条件 term that marks a room as vacant
     rent: "rent"
     management_fee: "administrative"  # confirmed: not management_fee
     area_sqm: "space"                 # confirmed: acf.space = 専有面積㎡
@@ -52,6 +58,7 @@ wordpress:
     area: "area"
     category: ["condition1", "condition2", "room_category", "cat2"]  # condition1 not condition
     building_type: "building"
+    display_condition: "display_condition"   # carries 「空室のお部屋のみ」
 
 business_hours:
   start: "10:00"

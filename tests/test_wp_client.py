@@ -14,15 +14,28 @@ _FIELDS = {
     "walk_minutes": "walktime", "layout": "list_of_rooms", "equipment": "equipment",
     "commission_free_term": "仲介手数料０円",
 }
+_FIELDS["vacancy_term"] = "空室のお部屋のみ"
 _TAXONOMIES = {
     "train_line": "train", "area": "area",
     "category": ["condition1", "condition2"], "building_type": "building",
+    "display_condition": "display_condition",
 }
+# 27 is the live id of 表示条件「空室のお部屋のみ」.
+_VACANT_TERM_ID = 27
 
 
 def _client() -> WordPressClient:
     # No request is made — only the normalisation path is exercised.
-    return WordPressClient("https://rentmagazine.jp", "", "", 100, _FIELDS, _TAXONOMIES)
+    c = WordPressClient("https://rentmagazine.jp", "", "", 100, _FIELDS, _TAXONOMIES)
+    c._term_cache["display_condition"] = {
+        _VACANT_TERM_ID: _FIELDS["vacancy_term"],
+        26: "ストーリーがあるお部屋のみ"}
+    return c
+
+
+def _vacant(acf: dict) -> dict:
+    """A payload the operator has marked vacant: term set, 項目非表示 clear."""
+    return {"acf": acf, "display_condition": [_VACANT_TERM_ID]}
 
 
 class TestShapeHelpers(unittest.TestCase):
@@ -69,10 +82,10 @@ class TestToProperty(unittest.TestCase):
         self.assertEqual(prop.walk_minutes, 0)
 
     def test_normal_payload_is_read_correctly(self):
-        raw = {**self.base, "acf": {"list_of_rooms": ["1LDK"], "walktime": ["10", "15"],
-                                    "equipment": ["オートロック"], "rent": "82,000",
-                                    "administrative": 5000, "space": "42.5",
-                                    "display_none": ""}}
+        raw = {**self.base, **_vacant({"list_of_rooms": ["1LDK"], "walktime": ["10", "15"],
+                                       "equipment": ["オートロック"], "rent": "82,000",
+                                       "administrative": 5000, "space": "42.5",
+                                       "display_none": ""})}
         prop = self.client._to_property(raw)
         self.assertEqual(prop.layout, "1LDK")
         self.assertEqual(prop.walk_minutes, 10)
@@ -82,11 +95,34 @@ class TestToProperty(unittest.TestCase):
         self.assertEqual(prop.equipment, ["オートロック"])
         self.assertTrue(prop.is_vacant)
 
-    def test_vacancy_flag_follows_display_none(self):
-        vacant = self.client._to_property({**self.base, "acf": {"display_none": ""}})
-        listed_off = self.client._to_property({**self.base, "acf": {"display_none": "none"}})
+    def test_vacancy_needs_the_term_and_a_clear_checkbox(self):
+        vacant = self.client._to_property({**self.base, **_vacant({"display_none": ""})})
+        hidden = self.client._to_property({**self.base,
+                                           **_vacant({"display_none": ["on"]})})
         self.assertTrue(vacant.is_vacant)
-        self.assertFalse(listed_off.is_vacant)
+        self.assertFalse(hidden.is_vacant)
+        # Marked vacant yet hidden is a contradiction, not a vacancy.
+        self.assertTrue(hidden.vacancy_mismatch)
+        self.assertFalse(vacant.vacancy_mismatch)
+
+    def test_an_unticked_checkbox_saved_as_an_empty_list_is_not_hidden(self):
+        """ACF writes [] on listings saved since the field existed — 254 of them.
+
+        str([]) is "[]", which the old comparison read as hidden.
+        """
+        prop = self.client._to_property({**self.base, **_vacant({"display_none": []})})
+        self.assertTrue(prop.is_vacant)
+
+    def test_without_the_term_it_is_not_vacant(self):
+        """236 listings are un-hidden without being marked 空室."""
+        prop = self.client._to_property({**self.base, "acf": {"display_none": ""}})
+        self.assertFalse(prop.is_vacant)
+        self.assertFalse(prop.vacancy_mismatch)
+
+    def test_another_display_condition_term_does_not_mean_vacant(self):
+        prop = self.client._to_property(
+            {**self.base, "acf": {"display_none": ""}, "display_condition": [26]})
+        self.assertFalse(prop.is_vacant)
 
     def test_missing_acf_block_is_not_vacant(self):
         # No acf at all → vacancy cannot be confirmed, so do not claim it.

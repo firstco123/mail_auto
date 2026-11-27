@@ -144,6 +144,58 @@ class TestTheInquiryIsHeldRatherThanMisdescribed(unittest.TestCase):
         sheets.write_review_log.assert_not_called()
 
 
+class TestContradictoryVacancySettingsAreHeld(unittest.TestCase):
+    """表示条件「空室のお部屋のみ」 ticked while 項目非表示 is also ticked.
+
+    7 live listings are in this state. Nothing in the listing says which the
+    operator meant, and the mail has to assert one or the other.
+    """
+    def _processor(self, prop):
+        wp = MagicMock()
+        wp.get_property_by_post_id.return_value = None
+        wp.get_property_by_url.return_value = None
+        wp.resolve_by_formal_name.return_value = (prop, "")
+        wp.get_property_by_name.return_value = None
+        wp.refetch_one.side_effect = lambda wid: prop
+        wp.properties = []
+        sheets = MagicMock()
+        proc = InquiryProcessor(
+            gmail=MagicMock(), sheets=sheets, wp=wp, checker=MagicMock(),
+            generator=MagicMock(), scorer=MagicMock(), gate=MagicMock(),
+            company={"staff_name": "担当"}, followup_cfg={})
+        return proc, sheets
+
+    def _inquiry(self):
+        return Inquiry(id="i", received_at=None, customer_name="客",
+                       customer_email="a@b.c", inquiry_property_name="T-WEST302",
+                       inquiry_property_url="", raw_body="", message_id="<a@jds>")
+
+    def test_the_inquiry_is_held(self):
+        prop = _prop()
+        prop.vacancy_mismatch = True
+        proc, sheets = self._processor(prop)
+        got, vacancy = proc._lookup_property(self._inquiry(), None)
+        self.assertIsNone(got)
+        self.assertIsNone(vacancy)
+        self.assertIn("要確認",
+                      [c[0][1] for c in sheets.update_status.call_args_list])
+
+    def test_the_reason_names_the_listing(self):
+        prop = _prop()
+        prop.vacancy_mismatch = True
+        proc, sheets = self._processor(prop)
+        proc._lookup_property(self._inquiry(), None)
+        reason = sheets.write_review_log.call_args[0][1]
+        self.assertIn(str(prop.wp_id), reason)
+        self.assertIn("項目非表示", reason)
+
+    def test_a_consistent_listing_is_untouched(self):
+        proc, sheets = self._processor(_prop())
+        got, _ = proc._lookup_property(self._inquiry(), None)
+        self.assertIsNotNone(got)
+        sheets.write_review_log.assert_not_called()
+
+
 class TestSameNameBuildingsAreNotGuessed(unittest.TestCase):
     def _wp(self, props):
         from src.integrations.wp_client import WordPressClient
