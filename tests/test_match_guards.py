@@ -176,6 +176,44 @@ class TestSameNameBuildingsAreNotGuessed(unittest.TestCase):
         self.assertIsNone(prop)
         self.assertEqual(display, "")
 
+    def test_rooms_match_when_only_some_record_an_address(self):
+        """Only 29% of listings record 住所.
+
+        Pairing the city with the address made a blank address a place of its
+        own, so 八ツ田ハイツ南棟 — one room with an address, three without, all
+        the same building — resolved to nothing, and the follow-up that needed
+        it printed 「※上記URL内に初期費用を記載させていただきました」 over an
+        empty link.
+        """
+        wp = self._wp([
+            _prop(1, name="八ツ田ハイツ南棟", room="C-3",
+                  city="愛知 その他エリア", address=""),
+            _prop(2, name="八ツ田ハイツ南棟", room="C-5",
+                  city="愛知 その他エリア", address="愛知県知立市八ツ田町1丁目8-1"),
+            _prop(3, name="八ツ田ハイツ南棟", room="D-3",
+                  city="愛知 その他エリア", address=""),
+        ])
+        prop, display = wp.resolve_by_formal_name("八ツ田ハイツ南棟")
+        self.assertIsNotNone(prop)
+        self.assertEqual(display, "八ツ田ハイツ南棟")
+
+    def test_no_address_anywhere_is_still_one_building(self):
+        wp = self._wp([_prop(1, name="オリーブ_201", room="201", address=""),
+                       _prop(2, name="オリーブ_205", room="205", address="")])
+        prop, _ = wp.resolve_by_formal_name("オリーブ")
+        self.assertIsNotNone(prop)
+
+    def test_two_recorded_addresses_are_still_refused(self):
+        """The guard must keep working where the data actually disagrees."""
+        wp = self._wp([
+            _prop(1, name="オリーブ_201", room="201", city="安城市",
+                  address="愛知県安城市東新町1"),
+            _prop(2, name="オリーブ_301", room="301", city="安城市",
+                  address="愛知県安城市古井町2"),
+        ])
+        prop, _ = wp.resolve_by_formal_name("オリーブ")
+        self.assertIsNone(prop)
+
     def test_a_confirmed_room_still_wins_over_the_ambiguity(self):
         """The room number settles which building it is, so answer normally."""
         wp = self._wp([

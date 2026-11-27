@@ -326,14 +326,19 @@ class WordPressClient:
         # wrong building's rent and vacancy to a customer. Distinct addresses or
         # cities are what tells them apart; when they disagree, say nothing and
         # let attribute matching, which has its own ambiguity guard, decide.
-        places = {(p.city or "", _norm_address(p.address)) for p in same_building
-                  if p.city or p.address}
-        if len(places) > 1:
+        # Only recorded places may disagree. Pairing the city with the address
+        # made a blank address a place of its own, so a building whose rooms are
+        # mostly missing 住所 — 71% of listings record none — looked like two
+        # buildings and resolved to nothing. That is what dropped the 物件URL
+        # from 伊藤様の2ndメール: 八ツ田ハイツ南棟 has one room with an address
+        # and three without, all in the same place.
+        cities = {p.city for p in same_building if p.city}
+        addresses = {_norm_address(p.address) for p in same_building if p.address}
+        if len(cities) > 1 or len(addresses) > 1:
             logger.warning(
-                "Formal name 「%s」 matches %d buildings in different places (%s) "
-                "— returning no match rather than guessing",
-                name, len(places),
-                ", ".join(sorted(c or a for c, a in places)))
+                "Formal name 「%s」 matches buildings in different places "
+                "(cities=%s, addresses=%s) — returning no match rather than guessing",
+                name, sorted(cities), sorted(addresses))
             return None, ""
 
         display = _ROOM_SUFFIX.sub("", unicodedata.normalize("NFKC", name)).strip(" 　_-・")

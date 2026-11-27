@@ -167,6 +167,22 @@ class FollowupScheduler:
             inquiry.is_vacant = prop.is_vacant
         inquiry.matched_property = prop
 
+        # Without a listing there is no 物件URL, yet the 空室あり template still
+        # prints the line promising the costs are written at that URL — which is
+        # how a 2nd mail went out naming 「八ツ田ハイツ南棟C」 above an empty link.
+        # The alternatives wording needs no property, so only this combination is
+        # held. Resolution is tried again on the next scan.
+        if prop is None and inquiry.is_vacant:
+            logger.error("Follow-up %s for %s could not be matched to a listing "
+                         "— holding rather than sending a mail with no 物件URL",
+                         mail_type, inquiry.id)
+            self._flag_for_review(
+                inquiry,
+                f"{mail_type}メール：お問い合わせ物件「"
+                f"{inquiry.inquiry_property_name}」を特定できず、物件URLが"
+                f"記載できないため送信を保留しました")
+            return
+
         intro, invitation, alt_intros = self._build_segments(inquiry, prop)
         ai_segments = [s for s in [intro, invitation,
                                    *(t for _, t in alt_intros)] if s and s.strip()]
@@ -211,6 +227,25 @@ class FollowupScheduler:
         self._sheets.write_followup_log(inquiry.id, mail_type, "送信")
         logger.info("Sent %s follow-up for inquiry %s (status=%s)",
                     mail_type, inquiry.id, status)
+
+    def _flag_for_review(self, inquiry: Inquiry, reason: str) -> None:
+        """Hold this inquiry for a human and stop the sequence.
+
+        The sequence stops rather than retrying on the next scan: the scan runs
+        every 30 minutes and nothing about the row changes by itself, so a retry
+        would only rewrite the same review entry until someone acted on it. The
+        operator can send from the panel once the listing is identified.
+        """
+        inquiry.status = "要確認"
+        try:
+            self._sheets.update_status(inquiry.id, "要確認")
+            self._sheets.write_review_log(inquiry.id, reason, "")
+            self._sheets.advance_followup(
+                inquiry.id, inquiry.followup_count, None, "追客停止")
+            self._sheets.write_followup_log(inquiry.id, "保留", reason)
+        except Exception as e:
+            logger.error("Could not record the follow-up hold for %s: %s",
+                         inquiry.id, e)
 
     def _content_is_safe(self, inquiry: Inquiry, mail_type: str,
                          ai_segments: list[str]) -> bool:

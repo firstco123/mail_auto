@@ -39,6 +39,7 @@ _EARLIEST_PLAUSIBLE_YEAR = 2000
 
 # 問い合わせ物件 column, rewritten when a portal name resolves to a building.
 _PROPERTY_NAME_COL = 5
+_PROPERTY_URL_COL = 6
 
 # The AI-written 来店誘導前の一言 (spec 7-3) was withdrawn on the client's
 # instruction: the generated sentence read unnaturally and they asked for it
@@ -650,6 +651,26 @@ class InquiryProcessor:
                             prop.building_name or prop.name,
                             prop.is_vacant, fresh.is_vacant)
             prop = fresh
+
+        # Record which listing this inquiry was matched to. A follow-up resolves
+        # the property again from the row alone, and the row kept only the name
+        # the portal sent — so an inquiry matched here by attributes or by
+        # 貴社物件コード, neither of which the row preserves, could not be matched
+        # again two days later. The 2nd mail then had no listing, and the
+        # operator's template filled {物件URL} with nothing while still printing
+        # 「※上記URL内に初期費用を記載させていただきました」. 伊藤様の2ndメール went
+        # out that way: the 1st mail carried the URL, the 2nd had the line and
+        # no link.
+        if prop.url:
+            inquiry.inquiry_property_url = prop.url
+            try:
+                self._sheets.update_inquiry_field(
+                    inquiry.id, _PROPERTY_URL_COL, prop.url)
+            except Exception as e:
+                # The mail being built right now already holds the URL; losing
+                # this only costs the follow-up its match, so never abort over it.
+                logger.error("Could not record the matched URL for %s: %s",
+                             inquiry.id, e)
 
         return prop, prop.is_vacant
 
