@@ -79,19 +79,43 @@ def normalise(area: str) -> str:
     return area
 
 
+def resolve_city(address: str, area_term: str) -> str:
+    """The municipality of a listing, by the client's order of preference.
+
+    The `area` taxonomy is not a list of municipalities: 「愛知 その他エリア」 is
+    a catch-all holding 知立市, 豊田市 and 豊明市 at once — 20 km apart — so
+    reading it as a city made those listings each other's neighbours. The
+    address decides where it exists, and for vacant listings it nearly always
+    does: 217 of the 228 vacant now, and across the 184 listings that record
+    both it has never disagreed with the taxonomy.
+
+    The catch-all is returned unchanged when nothing better is available. It
+    still places the listing in a 生活圏, and `distance_tier` refuses to call it
+    the same municipality as anything, including another catch-all listing.
+    """
+    from_address = city_from_address(address)
+    if from_address:
+        return from_address
+    return (area_term or "").strip()
+
+
 def distance_tier(reference: str, candidate: str) -> int:
     """How far `candidate` is from `reference` — SAME < ADJACENT < SAME_REGION < FAR."""
     a, b = normalise(reference), normalise(candidate)
     if not a or not b:
         return SAME_REGION           # unknown: neither preferred nor excluded
+    # Tested before equality. Two listings known only as 「愛知 その他エリア」 are
+    # not in the same municipality — they are both of unknown municipality.
+    # Equality first made every catch-all pair SAME, so a 知立市 inquiry counted
+    # 豊田市 as same-city and could rank it above a true same-city match.
+    if UNKNOWN in (a, b):
+        return SAME_REGION
     if a == b:
         return SAME
     if a in NAGOYA and b in NAGOYA:
         return ADJACENT              # different districts of the same city
     if b in _ADJACENT.get(a, set()) or a in _ADJACENT.get(b, set()):
         return ADJACENT
-    if UNKNOWN in (a, b):
-        return SAME_REGION
     region_a, region_b = _region_of(a), _region_of(b)
     if region_a and region_a == region_b:
         return SAME_REGION

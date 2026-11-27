@@ -56,11 +56,13 @@ class TestCityFromAddress(unittest.TestCase):
 
 class TestAreaGuard(unittest.TestCase):
     def setUp(self):
-        # Far pool is deliberately more attractive on rent and layout.
+        # The far pool is deliberately the better match on rent: identical to
+        # the enquiry, where the local rooms are 5,000-10,000 yen above it. Only
+        # the area guard keeps it from winning.
         self.props = [
-            _prop(1, "岡崎A", "岡崎市", rent=95000, layout="1K"),
-            _prop(2, "岡崎B", "岡崎市", rent=98000, layout="1K"),
-            _prop(3, "安城A", "安城市", rent=99000, layout="1K"),
+            _prop(1, "岡崎A", "岡崎市", rent=75000, layout="2LDK"),
+            _prop(2, "岡崎B", "岡崎市", rent=78000, layout="2LDK"),
+            _prop(3, "安城A", "安城市", rent=80000, layout="2LDK"),
             _prop(10, "名古屋A", "名古屋市 東エリア", rent=70000, layout="2LDK"),
             _prop(11, "名古屋B", "名古屋市 西エリア", rent=70000, layout="2LDK"),
             _prop(12, "名古屋C", "名古屋市 中心エリア", rent=70000, layout="2LDK"),
@@ -70,14 +72,21 @@ class TestAreaGuard(unittest.TestCase):
     def test_okazaki_inquiry_stays_local(self):
         inquiry = _prop(99, "問い合わせ物件", "岡崎市", rent=70000, layout="2LDK")
         picked = self.scorer.find_alternatives(inquiry, top_n=3)
+        self.assertEqual(len(picked), 3)
         cities = {p.city for p in picked}
         self.assertNotIn("名古屋市 東エリア", cities)
         self.assertTrue(cities <= {"岡崎市", "安城市"}, cities)
 
-    def test_widens_when_nothing_is_near(self):
-        # Nothing in or beside 半田市 — must still return suggestions.
+    def test_nothing_near_means_nothing_offered(self):
+        """半田市 has no candidate in its own 生活圏, so none is offered.
+
+        This used to widen to every area and return three 名古屋市 rooms, around
+        45 km away. The client's instruction (2026-11-27) is that the search
+        stops at the same 生活圏 and sends fewer suggestions — or none — rather
+        than reaching across the prefecture.
+        """
         inquiry = _prop(99, "問い合わせ物件", "半田市", rent=70000, layout="2LDK")
-        self.assertEqual(len(self.scorer.find_alternatives(inquiry, top_n=3)), 3)
+        self.assertEqual(self.scorer.find_alternatives(inquiry, top_n=3), [])
 
     def test_no_reference_city_does_not_restrict(self):
         inquiry = _prop(99, "不明", "", rent=70000, layout="2LDK")

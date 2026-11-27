@@ -64,8 +64,24 @@ _NG_SEED = [
 ]
 
 # Seed 設定 — auto-send stays OFF until explicitly enabled after full testing
+# Every row the operator is expected to adjust. The code carries the same
+# defaults, so a missing row changes nothing — these exist so the values are
+# visible and editable rather than buried in a deploy.
 _CONFIG_SEED = [
     ["自動送信有効", "false", "trueにすると条件を満たすメールを自動送信します（テスト中はfalse）"],
+    ["スコア下限_単身型", "100", "単身型のおすすめ物件に必要な最低スコア"],
+    ["スコア下限_ファミリー型", "100", "ファミリー型のおすすめ物件に必要な最低スコア"],
+    ["スコア下限_デザイナーズ型", "120", "デザイナーズ型のおすすめ物件に必要な最低スコア"],
+    ["賃料許容範囲_パーセント", "20",
+     "お問い合わせ物件の賃料から上下何％までを紹介対象とするか（1〜100）"],
+    ["専有面積下限_単身型_パーセント", "70",
+     "単身型で、お問い合わせ物件の専有面積の何％以上を紹介対象とするか（0〜100）"],
+    ["専有面積下限_ファミリー型_パーセント", "80",
+     "ファミリー型で、お問い合わせ物件の専有面積の何％以上を紹介対象とするか（0〜100）"],
+    ["最大紹介件数", "3", "1通のメールで紹介する物件の最大件数（0〜10／0で紹介なし）"],
+    ["物件未特定時の動作", "要確認",
+     "お問い合わせ物件を特定できない場合の動作。「要確認」で送信を保留、"
+     "「中立文面」で物件名を断定しない文面を送信します"],
 ]
 
 

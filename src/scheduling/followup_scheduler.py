@@ -9,6 +9,7 @@ from src.email_builder import followup_blocks
 from src.email_builder.assembler import EmailAssembler
 from src.core.inquiry_processor import _INCLUDE_VISIT_INVITATION
 from src.email_builder.send_gate import is_business_hours
+from src.matching import scoring_config
 
 logger = logging.getLogger(__name__)
 
@@ -109,12 +110,27 @@ class FollowupScheduler:
             return
         if candidates:
             logger.info("Follow-up scan: %d candidate(s) due", len(candidates))
+            self._load_scoring_config()
         for rec in candidates:
             try:
                 self._send_followup(rec)
             except Exception as e:
                 logger.exception("Follow-up send failed for %s: %s",
                                  rec.get("ID"), e)
+
+    def _load_scoring_config(self) -> None:
+        """Adopt the 設定 sheet's thresholds before this scan's sends.
+
+        The poller re-reads these every cycle; the scheduler runs on its own
+        timer and shares the scorer, so without this a change would apply to
+        first mails well before it reached the follow-ups.
+        """
+        try:
+            self._scorer.set_config(
+                scoring_config.from_sheet(self._sheets.read_config_value))
+        except Exception:
+            logger.exception("Could not read the selection thresholds — "
+                             "keeping the ones already loaded")
 
     def _send_followup(self, rec: dict) -> None:
         inquiry = Inquiry.from_sheets_record(rec)
@@ -222,6 +238,17 @@ class FollowupScheduler:
         # Log to send_log so a reply to this follow-up is also detected upstream.
         self._sheets.write_send_log(inquiry.id, inquiry.customer_email,
                                     subject, sent_mid, mail_type, body_plain)
+        # Only now that the mail has actually gone out. Recording these before
+        # the send would retire rooms the customer never saw, and the next mail
+        # would skip them.
+        if alt_intros:
+            offered = inquiry.suggested_wp_ids + [a.wp_id for a, _ in alt_intros]
+            try:
+                self._sheets.record_suggested(inquiry.id, offered)
+            except Exception as e:
+                logger.error("Could not record the suggestions sent to %s: %s",
+                             inquiry.id, e)
+
         next_at = datetime.now() + timedelta(days=next_days) if next_days else None
         self._sheets.advance_followup(inquiry.id, new_count, next_at, status)
         self._sheets.write_followup_log(inquiry.id, mail_type, "送信")
@@ -282,6 +309,19 @@ class FollowupScheduler:
         and never re-read the listing, which is how a 2nd mail went out using the
         空室あり wording while recommending other properties.
         """
+        # The post ID recorded at intake, tried before anything derived from
+        # text. It survives a title change, and it is the only handle that
+        # works for an enquiry matched by attributes or by 貴社物件コード —
+        # neither of which the row preserves, which is why 伊藤様の2ndメール
+        # could not find its listing and went out with an empty 物件URL.
+        if inquiry.matched_wp_id:
+            p = self._wp.refetch_one(inquiry.matched_wp_id)
+            if p:
+                return p
+            logger.warning("Listing %s recorded for %s could not be re-read "
+                           "— falling back to the URL and name",
+                           inquiry.matched_wp_id, inquiry.id)
+
         if inquiry.inquiry_property_url:
             p = self._wp.get_property_by_url(inquiry.inquiry_property_url)
             if p:
@@ -302,9 +342,14 @@ class FollowupScheduler:
             intro = self._generator.generate_property_intro(prop)
             return intro, invitation, []
 
+        # 問い合わせエリア was recorded at intake — from the listing, or from the
+        # portal's own 所在地 when there was no listing to match. Without it an
+        # unresolved enquiry has no area at all and the guard cannot narrow, so
+        # a 2nd mail could suggest rooms from across the prefecture.
         base = prop or Property(
             wp_id=0, name="", url="", rent=0, management_fee=0, layout="",
-            nearest_station="", train_line="", city="", walk_minutes=0,
+            nearest_station="", train_line="", city=inquiry.inquiry_city,
+            walk_minutes=0,
             category=[], equipment=[], is_vacant=False, is_commission_free=False,
             area_sqm=0.0, building_type="",
         )
@@ -312,8 +357,17 @@ class FollowupScheduler:
         # already does this; a follow-up goes out days later, so its snapshot is
         # the staler of the two and proposing a room that has since gone is the
         # same error — only here we are the ones who chose it.
-        alts = [a for a in self._scorer.find_alternatives(base, top_n=3)
+        #
+        # Rooms already offered are excluded rather than repeated: the client
+        # would rather a 3rd mail carry two suggestions than one the customer
+        # has read twice.
+        already = set(inquiry.suggested_wp_ids)
+        alts = [a for a in self._scorer.find_alternatives(base, exclude_ids=already)
                 if self._still_vacant(a)]
+        if already:
+            logger.info("Follow-up for %s: excluding %d previously suggested "
+                        "listing(s) → %d suggestion(s) this time",
+                        inquiry.id, len(already), len(alts))
         alt_intros = [(a, self._generator.generate_alt_intro(prop or a, a)) for a in alts]
         return "", invitation, alt_intros
 

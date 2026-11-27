@@ -17,7 +17,7 @@ from src.email_builder.send_gate import (
 from src.integrations.gmail_client import GmailClient
 from src.integrations.sheets_client import SheetsClient
 from src.integrations.wp_client import WordPressClient
-from src.matching import area, portal_matcher
+from src.matching import area, portal_matcher, scoring_config
 from src.matching.property_scorer import PropertyScorer
 
 logger = logging.getLogger(__name__)
@@ -105,6 +105,10 @@ class InquiryProcessor:
         # can act on their adviser's answer without a deploy. Default on: the
         # statutory duty is on us until they establish otherwise.
         self._show_deal_type = True
+        # Replaced each cycle from the 設定 sheet. The defaults are the agreed
+        # specification, so selection still works before the first read and if
+        # the sheet is unreadable.
+        self._scoring = scoring_config.ScoringConfig()
         followup_cfg = followup_cfg or {}
         self._followup_enabled = followup_cfg.get("enabled", False)
         steps = followup_cfg.get("steps", [{"days": 2}])
@@ -143,6 +147,12 @@ class InquiryProcessor:
 
         self._show_deal_type = self._sheets.read_config_value(
             "取引態様をメールに表示") .strip().lower() not in ("false", "no", "off", "いいえ")
+
+        # Selection thresholds live in the 設定 sheet so the client can tune them
+        # without a deploy. Re-read every cycle: an edit should take effect on
+        # the next poll rather than at the next restart.
+        self._scoring = scoring_config.from_sheet(self._sheets.read_config_value)
+        self._scorer.set_config(self._scoring)
 
         self._refresh_listings()
         self._sweep_interrupted()
@@ -540,15 +550,16 @@ class InquiryProcessor:
         carries the address in its own body, so at least the area is known and
         the area guard can keep the suggestions local.
         """
-        city = ""
+        address = ""
         if reflection is not None:
-            city = area.city_from_address(reflection.extras.get("所在地", ""))
+            address = reflection.extras.get("所在地", "")
         return Property(
             wp_id=0, name="", url="", rent=0, management_fee=0,
-            layout="", nearest_station="", train_line="", city=city,
+            layout="", nearest_station="", train_line="",
+            city=area.city_from_address(address),
             walk_minutes=0, category=[], equipment=[],
             is_vacant=False, is_commission_free=False,
-            area_sqm=0.0, building_type="",
+            area_sqm=0.0, building_type="", address=address,
         )
 
     def _flag_for_review(self, inquiry: Inquiry, reason: str) -> None:
@@ -635,10 +646,21 @@ class InquiryProcessor:
 
         if prop is None:
             # Vacancy is genuinely unknown. Claiming either way would put a false
-            # statement in the mail, so leave it None and let the assembler use
-            # its neutral wording.
+            # statement in the mail, so it is never asserted.
+            #
+            # What to do about that is the client's call, held in the 設定 sheet
+            # (「物件未特定時の動作」). 要確認 is the default and their stated
+            # preference: a reply that cannot name the room the customer asked
+            # about is one a person should see first. 中立文面 sends the neutral
+            # wording and keeps the sequence running.
             logger.warning("Could not match property for inquiry %s — vacancy unknown",
                            inquiry.id)
+            if self._scoring.holds_when_unmatched:
+                self._flag_for_review(
+                    inquiry,
+                    f"お問い合わせ物件「{inquiry.inquiry_property_name}」を"
+                    f"WordPressの登録物件と照合できませんでした"
+                    f"（空室状況を確認できないため送信を保留しました）")
             return None, None
 
         # Confirm vacancy against WordPress right now rather than against the
@@ -686,6 +708,19 @@ class InquiryProcessor:
                 logger.error("Could not record the matched URL for %s: %s",
                              inquiry.id, e)
 
+        # The post ID is the durable handle. A URL is built from the post slug,
+        # so renaming a listing changes it and the follow-up's lookup silently
+        # stops matching; the ID never moves. Recorded together with the area so
+        # a 2nd mail can keep its suggestions local even if the listing itself
+        # has since been unpublished.
+        inquiry.matched_wp_id = prop.wp_id
+        inquiry.inquiry_city = prop.municipality
+        try:
+            self._sheets.record_match(inquiry.id, prop.wp_id, prop.municipality)
+        except Exception as e:
+            logger.error("Could not record the matched listing for %s: %s",
+                         inquiry.id, e)
+
         return prop, prop.is_vacant
 
     def _confirmed_vacant(self, alts: list[Property]) -> list[Property]:
@@ -725,10 +760,31 @@ class InquiryProcessor:
         else:
             intro = ""
             base = inquiry.matched_property or self._reference_property(reflection)
-            for alt in self._confirmed_vacant(self._scorer.find_alternatives(base, top_n=3)):
+            # With no listing of our own, the portal's 所在地 is the only area
+            # signal there is — keep it so the 2nd and 3rd mails do not fall
+            # back to suggesting rooms from across the prefecture.
+            if not inquiry.inquiry_city and base.municipality:
+                inquiry.inquiry_city = base.municipality
+                try:
+                    self._sheets.record_match(inquiry.id, 0, base.municipality)
+                except Exception as e:
+                    logger.error("Could not record the enquiry area for %s: %s",
+                                 inquiry.id, e)
+            for alt in self._confirmed_vacant(self._scorer.find_alternatives(base)):
                 alt_text = self._generator.generate_alt_intro(
                     inquiry.matched_property or alt, alt)
                 alt_intros.append((alt, alt_text))
+            # Recorded so the follow-ups can exclude them. The client's rule is
+            # never to re-offer a room already suggested, and to send fewer
+            # suggestions instead.
+            if alt_intros:
+                inquiry.suggested_wp_ids = [a.wp_id for a, _ in alt_intros]
+                try:
+                    self._sheets.record_suggested(
+                        inquiry.id, inquiry.suggested_wp_ids)
+                except Exception as e:
+                    logger.error("Could not record the suggestions for %s: %s",
+                                 inquiry.id, e)
 
         assembler = EmailAssembler(self._company, is_business_hours(),
                                    templates=self._templates,

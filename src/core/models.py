@@ -68,6 +68,18 @@ class Property:
     def rent_total(self) -> int:
         return self.rent + self.management_fee
 
+    @property
+    def municipality(self) -> str:
+        """市区町村 for proximity, from the address first and the area term second.
+
+        `city` holds the `area` taxonomy value, which is what the site displays
+        and what the duplicate-building guard compares, so it stays as it is.
+        Proximity needs something finer: the taxonomy's 「愛知 その他エリア」 is a
+        catch-all covering three separate cities.
+        """
+        from src.matching import area       # local: area must not import models
+        return area.resolve_city(self.address, self.city)
+
 
 @dataclass
 class NGHit:
@@ -131,6 +143,19 @@ class Inquiry:
     send_message_id: str = ""
     followup_count: int = 0
     staff_memo: str = ""
+    # The matched listing's WordPress post ID. A follow-up days later has only
+    # the sheet row to work from, and re-deriving the listing from its name or
+    # URL is lossy — a title edit changes the slug, and a formal name with a
+    # wing letter never matched at all, which is how a 2nd mail went out with an
+    # empty 物件URL. The post ID does not move.
+    matched_wp_id: int = 0
+    # Post IDs already offered as alternatives, across every mail in the
+    # sequence, so the 2nd and 3rd do not re-offer what the 1st sent.
+    suggested_wp_ids: list[int] = field(default_factory=list)
+    # 市区町村 of the enquired property, kept so the follow-up can still keep its
+    # suggestions local when the listing itself cannot be resolved. For a portal
+    # enquiry about a full building this is the only area signal there is.
+    inquiry_city: str = ""
 
     def to_sheets_row(self) -> list:
         """Googleスプレッドシートへの書き込み用フラットリスト"""
@@ -155,6 +180,9 @@ class Inquiry:
             self.followup_count,
             self.staff_memo,
             self.message_id,
+            self.matched_wp_id or "",
+            ",".join(str(i) for i in self.suggested_wp_ids),
+            self.inquiry_city,
         ]
 
     @classmethod
@@ -166,6 +194,7 @@ class Inquiry:
             "NGワード", "NGカテゴリ", "差別表現判定理由",
             "追客ステータス", "次回追客予定日", "送信日時",
             "追客回数", "担当者メモ", "受信メッセージID",
+            "物件ID", "紹介済み物件ID", "問い合わせエリア",
         ]
 
     @classmethod
@@ -194,6 +223,19 @@ class Inquiry:
         except ValueError:
             followup_count = 0
 
+        # Sheets hands numbers back as floats ("31148.0"), and a cleared cell as
+        # "". Anything unparseable means "not recorded", never post 0.
+        def _wp_id(val) -> int:
+            try:
+                return int(float(str(val or "").strip()))
+            except ValueError:
+                return 0
+
+        suggested = [n for n in
+                     (_wp_id(part) for part in
+                      str(rec.get("紹介済み物件ID", "") or "").split(","))
+                     if n]
+
         return cls(
             id=str(rec.get("ID", "")).strip(),
             received_at=_dt(rec.get("受信日時")) or datetime.now(),
@@ -210,4 +252,7 @@ class Inquiry:
             sent_at=_dt(rec.get("送信日時")),
             followup_count=followup_count,
             staff_memo=str(rec.get("担当者メモ", "")),
+            matched_wp_id=_wp_id(rec.get("物件ID")),
+            suggested_wp_ids=suggested,
+            inquiry_city=str(rec.get("問い合わせエリア", "")).strip(),
         )

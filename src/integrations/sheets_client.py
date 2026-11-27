@@ -43,6 +43,9 @@ _SENT_COL = 16          # "送信日時"
 _FOLLOWUP_COUNT_COL = 17  # "追客回数"
 _MEMO_COL = 18          # "担当者メモ"
 _MESSAGE_ID_COL = 19    # "受信メッセージID" — dedup key for reprocessed mail
+_WP_ID_COL = 20         # "物件ID" — the matched listing's WordPress post ID
+_SUGGESTED_COL = 21     # "紹介済み物件ID" — comma-separated, across the sequence
+_INQUIRY_CITY_COL = 22  # "問い合わせエリア" — 市区町村, carried to 2nd/3rd
 
 
 class SheetsClient:
@@ -74,11 +77,37 @@ class SheetsClient:
         # Only seed headers into a genuinely empty sheet. The previous check
         # ("A1 is not 'ID'") inserted a row on top of existing data — and with
         # the poller plus both gunicorn workers booting together, three times.
-        if self._retry(lambda: ws.get_all_values()):
+        rows = self._retry(lambda: ws.get_all_values())
+        if not rows:
+            self._retry(lambda: ws.append_row(Inquiry.sheets_headers(),
+                                              value_input_option="RAW"))
+            logger.info("Created header row on %s", ws.title)
             return
-        self._retry(lambda: ws.append_row(Inquiry.sheets_headers(),
-                                          value_input_option="RAW"))
-        logger.info("Created header row on %s", ws.title)
+        self._add_missing_headers(ws, rows[0])
+
+    def _add_missing_headers(self, ws, header_row: list[str]) -> None:
+        """Name columns added since the sheet was created.
+
+        Only ever appends to the right of what is already there, and only when
+        the existing headers are a prefix of the expected ones — every column
+        is addressed by a fixed index, so re-ordering or inserting would write
+        the next status into whatever now sits in that position. A sheet whose
+        headers have been rearranged by hand is left untouched and reported.
+        """
+        want = Inquiry.sheets_headers()
+        have = [str(h).strip() for h in header_row]
+        if have == want[:len(have)] and len(have) < len(want):
+            missing = want[len(have):]
+            self._retry(lambda: ws.update(
+                [missing],
+                "%s1:%s1" % (gspread.utils.rowcol_to_a1(1, len(have) + 1)[:-1],
+                             gspread.utils.rowcol_to_a1(1, len(want))[:-1]),
+                value_input_option="RAW"))
+            logger.info("Added column(s) %s to %s", "、".join(missing), ws.title)
+        elif have != want[:len(have)]:
+            logger.warning(
+                "Sheet %s has unexpected headers — leaving them alone. "
+                "Expected %s, found %s", ws.title, want[:len(have)], have)
 
     def _retry(self, fn, retries: int = 3, delay: float = 2.0):
         for attempt in range(retries):
@@ -176,6 +205,23 @@ class SheetsClient:
         self.update_inquiry_field(inquiry_id, _SENT_COL,
                                   datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
         self.update_status(inquiry_id, "送信済み")
+
+    def record_match(self, inquiry_id: str, wp_id: int, city: str) -> None:
+        """Pin the matched listing and its area onto the row.
+
+        The follow-up has nothing but this row days later, so what is not
+        recorded here has to be guessed again — and guessing from the name is
+        what left a 2nd mail with no 物件URL.
+        """
+        if wp_id:
+            self.update_inquiry_field(inquiry_id, _WP_ID_COL, wp_id)
+        if city:
+            self.update_inquiry_field(inquiry_id, _INQUIRY_CITY_COL, city)
+
+    def record_suggested(self, inquiry_id: str, wp_ids: list[int]) -> None:
+        """Replace the list of listings already offered to this customer."""
+        self.update_inquiry_field(
+            inquiry_id, _SUGGESTED_COL, ",".join(str(i) for i in wp_ids))
 
     def stop_followup(self, inquiry_id: str) -> None:
         self.update_inquiry_field(inquiry_id, _FOLLOWUP_COL, "追客停止")
