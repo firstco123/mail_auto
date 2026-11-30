@@ -542,6 +542,28 @@ class InquiryProcessor:
         )
 
     @staticmethod
+    def _municipality_for(prop: Property,
+                          reflection: Reflection | None) -> str:
+        """The 市区町村 to centre suggestions on, by the client's priority order.
+
+        The listing's own address first, then its area term, and only then the
+        portal's 所在地 — which is consulted whenever the first two leave us
+        without a real municipality rather than merely without an address.
+        """
+        city = prop.municipality
+        if area.is_municipality(city):
+            return city
+        if reflection is not None:
+            from_mail = area.city_from_address(
+                reflection.extras.get("所在地", ""))
+            if from_mail:
+                logger.info("Listing %s records no usable municipality (%r) "
+                            "— using 所在地 %s from the reflection",
+                            prop.wp_id, city, from_mail)
+                return from_mail
+        return city
+
+    @staticmethod
     def _reference_property(reflection: Reflection | None) -> Property:
         """A stand-in reference when the enquiry property isn't in our listings.
 
@@ -714,9 +736,14 @@ class InquiryProcessor:
         # a 2nd mail can keep its suggestions local even if the listing itself
         # has since been unpublished.
         inquiry.matched_wp_id = prop.wp_id
-        inquiry.inquiry_city = prop.municipality
+        # Knowing which listing it is does not always mean knowing where it is:
+        # a listing with no 所在地 registered and only 「愛知 その他エリア」 as its
+        # area has no municipality the suggestions can be centred on. The portal
+        # states the address in its own body, so prefer that over no answer.
+        inquiry.inquiry_city = self._municipality_for(prop, reflection)
         try:
-            self._sheets.record_match(inquiry.id, prop.wp_id, prop.municipality)
+            self._sheets.record_match(inquiry.id, prop.wp_id,
+                                      inquiry.inquiry_city)
         except Exception as e:
             logger.error("Could not record the matched listing for %s: %s",
                          inquiry.id, e)

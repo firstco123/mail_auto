@@ -79,6 +79,21 @@ def normalise(area: str) -> str:
     return area
 
 
+def is_municipality(value: str) -> bool:
+    """Is this an actual 市区町村, rather than a bucket or a blank?
+
+    「愛知 その他エリア」 names three cities at once and 「名古屋市 東エリア」 is a
+    district of one, so neither can be compared with an address-derived city.
+    Used to decide whether the portal's own 所在地 should be consulted.
+    """
+    value = (value or "").strip()
+    if not value or value == UNKNOWN:
+        return False
+    if value in NAGOYA:
+        return True            # a real city, written as one of its districts
+    return bool(_CITY_RE.fullmatch(value))
+
+
 def resolve_city(address: str, area_term: str) -> str:
     """The municipality of a listing, by the client's order of preference.
 
