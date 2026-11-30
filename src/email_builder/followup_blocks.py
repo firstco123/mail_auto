@@ -120,10 +120,13 @@ THIRD_LEAD_AFTER_CALL = """\
 「まずは比較してみたい」という段階でも大丈夫ですので、
 ご希望に近いお部屋をいくつかあわせてご案内させていただければと思います。"""
 
+# The URL sits directly under the name, with no blank line between them: the
+# two are one item and the gap made the mail longer than it needed to be
+# (client's instruction, 2026-11-30). The built-in blocks in assembler.py are
+# already written this way; this one was the odd one out.
 PROPERTY_BLOCK = """\
 ◆お問い合わせ物件
 物件名／タイトル：{name}
-
 {url}{deal}
 
 ※上記URL内に初期費用を記載させていただきました"""
