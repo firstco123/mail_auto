@@ -169,12 +169,26 @@ class SheetsClient:
         except ValueError:
             return None
 
-    def update_inquiry_field(self, inquiry_id: str, col: int, value: Any) -> None:
+    def update_inquiry_field(self, inquiry_id: str, col: int, value: Any,
+                             raw: bool = False) -> None:
+        """Write one cell.
+
+        `raw` stops Sheets interpreting the text. `update_cell` sends
+        USER_ENTERED, which reads 「74883,36856,7558」 as a number carrying
+        thousands separators and stores 74883368567558 — three post IDs
+        silently fused into one, so the follow-up excluded nothing. Dates still
+        go through USER_ENTERED so they stay real dates in the sheet.
+        """
         row = self.find_inquiry_row(inquiry_id)
         if row is None:
             logger.error("Inquiry %s not found in Sheets", inquiry_id)
             return
         ws = self._ws("inquiries")
+        if raw:
+            cell = gspread.utils.rowcol_to_a1(row, col)
+            self._retry(lambda: ws.update([[value]], cell,
+                                          value_input_option="RAW"))
+            return
         self._retry(lambda: ws.update_cell(row, col, value))
 
     def update_status(self, inquiry_id: str, status: str) -> None:
@@ -219,9 +233,16 @@ class SheetsClient:
             self.update_inquiry_field(inquiry_id, _INQUIRY_CITY_COL, city)
 
     def record_suggested(self, inquiry_id: str, wp_ids: list[int]) -> None:
-        """Replace the list of listings already offered to this customer."""
+        """Replace the list of listings already offered to this customer.
+
+        Written raw: a comma-separated list of numbers is exactly what Sheets
+        mistakes for one large number.
+        """
+        # Keep first-seen order, drop repeats, so re-recording stays stable.
+        unique = list(dict.fromkeys(int(i) for i in wp_ids if i))
         self.update_inquiry_field(
-            inquiry_id, _SUGGESTED_COL, ",".join(str(i) for i in wp_ids))
+            inquiry_id, _SUGGESTED_COL, ",".join(str(i) for i in unique),
+            raw=True)
 
     def stop_followup(self, inquiry_id: str) -> None:
         self.update_inquiry_field(inquiry_id, _FOLLOWUP_COL, "追客停止")
