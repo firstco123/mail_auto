@@ -21,6 +21,7 @@ KEY_FLOOR = {
 KEY_AREA_FLOOR = {
     "single": "専有面積下限_単身型_パーセント",
     "family": "専有面積下限_ファミリー型_パーセント",
+    "designer": "専有面積下限_デザイナーズ型_パーセント",
 }
 KEY_RENT_TOLERANCE = "賃料許容範囲_パーセント"
 KEY_MAX_SUGGESTIONS = "最大紹介件数"
@@ -37,8 +38,15 @@ NEUTRAL = "中立文面"
 class ScoringConfig:
     floors: dict[str, int] = field(
         default_factory=lambda: {"single": 100, "family": 100, "designer": 120})
+    # Designer carries no layout requirement, deliberately: a renovated flat
+    # uses its space differently and a layout label describes it poorly. That
+    # left it the one type with no size requirement either, and on live data 52
+    # of 233 designer enquiries were answered with a room three or more layout
+    # steps smaller -- a 3LDK at 107,000 yen drew a 1R at 99,000. The floor area
+    # restores a sense of scale without constraining the layout
+    # (client's instruction, 2026-11-30).
     area_floor_pct: dict[str, int] = field(
-        default_factory=lambda: {"single": 70, "family": 80})
+        default_factory=lambda: {"single": 70, "family": 80, "designer": 70})
     rent_tolerance_pct: int = 20
     max_suggestions: int = 3
     unmatched_action: str = HOLD
