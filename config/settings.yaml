@@ -88,6 +88,17 @@ followup:
 # 反響として取り込み、それ以外（業者メール・通知・解約フォーム等）は無視します。
 # 除外リスト方式では未知の送信元がすべて通過してしまうため廃止しました。
 
+# Where system faults are reported. The recipient normally comes from the 設定
+# sheet (通知先メールアドレス) so the client can change it without a deploy, but
+# a Sheets outage is exactly when a notice matters most and that sheet is what
+# is unreachable — so a copy lives here on the server as the last resort.
+notify:
+  fallback_address: "contact@rentmagazine.jp"
+  # Consecutive skipped cycles before the operator is mailed. One skip is
+  # routine and self-healing; three in a row (~15 min at a 300s interval) is a
+  # fault that is not clearing itself.
+  stall_cycles: 3
+
 admin:
   host: "0.0.0.0"
   port: 5000

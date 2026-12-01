@@ -85,6 +85,7 @@ class InquiryProcessor:
         followup_cfg: dict | None = None,
         wp_refresh_minutes: int = 30,
         templates=None,
+        notify_cfg: dict | None = None,
     ):
         self._gmail = gmail
         self._sheets = sheets
@@ -98,6 +99,14 @@ class InquiryProcessor:
         self._templates = templates
         self._last_template_status = None
         self._last_ai_status = None
+        # Fault notification. The recipient normally comes from the 設定 sheet
+        # so it can be changed without a deploy, but a Sheets outage is exactly
+        # when a notice matters most and that sheet is what is unreachable —
+        # hence the cache and the settings.yaml fallback behind it.
+        notify_cfg = notify_cfg or {}
+        self._notify_fallback = str(notify_cfg.get("fallback_address") or "").strip()
+        self._stall_cycles = max(1, int(notify_cfg.get("stall_cycles") or 3))
+        self._notify_interval = int(notify_cfg.get("interval_seconds") or 0)
         # Refreshed once per cycle; added to immediately when an opt-out arrives
         # so a later mail in the same batch already sees it.
         self._suppressed: set[str] = set()
@@ -114,8 +123,41 @@ class InquiryProcessor:
         steps = followup_cfg.get("steps", [{"days": 2}])
         self._followup_first_days = int(steps[0]["days"]) if steps else 2
 
+    # Returned by _poll_once when the template check stopped the cycle. That
+    # halt is already mailed by _templates_ready and shown as a red banner in
+    # the panel, so it must not raise the generic stall notice as well — but it
+    # is not a healthy cycle either, so it leaves the counter untouched.
+    _TEMPLATE_HALT = "__template_halt__"
+
+    # Class-level defaults: several tests build a processor with __new__ and
+    # never run __init__, and a notice must not fail on a missing attribute.
+    _notify_fallback = ""
+    _notify_to_cache = ""
+    _stall_cycles = 3
+    _notify_interval = 0
+    _consecutive_skips = 0
+    _last_skip_reason: str | None = None
+    _stall_notified = False
+
     def run_cycle(self) -> None:
-        """Called once per poll interval. Processes all unread emails."""
+        """Called once per poll interval.
+
+        Runs the cycle, then accounts for how it went. The service survives
+        every fault by design — it logs and polls again — so without this a
+        lasting Sheets outage is indistinguishable from a quiet week to anyone
+        not reading the log (client, 2026-12-01).
+        """
+        try:
+            reason = self._poll_once()
+        except Exception as e:
+            # main.py keeps its own backstop; catching here is what lets a
+            # cycle that raises every time count towards the stall notice.
+            logger.exception("Unexpected error in poll cycle: %s", e)
+            reason = f"予期しないエラー（{e.__class__.__name__}）"
+        self._record_cycle_outcome(reason)
+
+    def _poll_once(self) -> str | None:
+        """One cycle. None when it completed, otherwise why it was skipped."""
         logger.info("─── Poll cycle start ───")
 
         # Refresh the NG word list first. Without it nothing can be screened, so
@@ -126,7 +168,7 @@ class InquiryProcessor:
         except Exception as e:
             logger.error("Could not load NG words (%s) — skipping this cycle so "
                          "no mail is processed unscreened", e)
-            return
+            return "NGワードリストを読み取れませんでした（スプレッドシート）"
 
         if not self._templates_ready():
             # Stop before reading any mail. Nothing is recorded and nothing is
@@ -134,7 +176,7 @@ class InquiryProcessor:
             # picks these reflections up from the mailbox as usual. The client
             # chose this over silently reverting to the built-in wording, which
             # they would have had no way to notice (2026-10-07).
-            return
+            return self._TEMPLATE_HALT
 
         try:
             self._suppressed = self._sheets.read_suppressed()
@@ -143,7 +185,7 @@ class InquiryProcessor:
             # someone who asked us to stop. Neither is acceptable, so skip the
             # cycle: the mail stays unread and is picked up once Sheets recovers.
             logger.exception("Could not read the suppression list — skipping cycle")
-            return
+            return "配信停止リストを読み取れませんでした（スプレッドシート）"
 
         self._show_deal_type = self._sheets.read_config_value(
             "取引態様をメールに表示") .strip().lower() not in ("false", "no", "off", "いいえ")
@@ -161,7 +203,7 @@ class InquiryProcessor:
             emails = self._gmail.fetch_recent()
         except Exception as e:
             logger.error("IMAP fetch failed — skipping this cycle: %s", e)
-            return
+            return "メールを受信できませんでした（Gmail）"
         logger.info("Fetched %d email(s) to consider", len(emails))
 
         auto_conditions = self._sheets.read_auto_send_conditions()
@@ -177,7 +219,7 @@ class InquiryProcessor:
             logger.error("Could not read recorded Message-IDs (%s) — skipping "
                          "this cycle rather than risk duplicate rows; the next "
                          "cycle will re-read the same mail", e)
-            return
+            return "受信メッセージIDを読み取れませんでした（スプレッドシート）"
 
         for raw in emails:
             try:
@@ -187,6 +229,7 @@ class InquiryProcessor:
                                  raw.get("uid"), e)
 
         logger.info("─── Poll cycle end ───")
+        return None
 
     TEMPLATE_STATUS_KEY = "テンプレート状態"
     _TEMPLATE_OK = "正常"
@@ -261,6 +304,87 @@ class InquiryProcessor:
         if seen_ids is not None:
             seen_ids.discard((inquiry.message_id or "").strip())
 
+    def _record_cycle_outcome(self, reason: str | None) -> None:
+        """Count skipped cycles, and tell someone once they keep adding up.
+
+        One skip is routine and self-healing: no mail is marked read, so the
+        next cycle re-reads it minutes later. What needs a person is the same
+        fault stopping cycle after cycle, because the IMAP fetch only looks
+        back seven days — past that a reflection stops being recoverable.
+        """
+        if reason == self._TEMPLATE_HALT:
+            # Reported by its own route; neither counted nor treated as healthy.
+            return
+
+        if reason is None:
+            if self._stall_notified:
+                self._send_notice(
+                    "【反響メール自動化】処理が復旧しました",
+                    "反響の取り込みおよびメール送信が正常に再開しました。\n\n"
+                    "見送っていた反響は、受信から7日以内のものであれば"
+                    "自動的に取り込まれます。")
+                self._stall_notified = False
+            self._consecutive_skips = 0
+            self._last_skip_reason = None
+            return
+
+        self._consecutive_skips += 1
+        self._last_skip_reason = reason
+        logger.warning("Cycle skipped (%s) — %d consecutive, notifying at %d",
+                       reason, self._consecutive_skips, self._stall_cycles)
+        if self._stall_notified or self._consecutive_skips < self._stall_cycles:
+            # Already reported, or not yet a pattern worth mailing about. Sent
+            # on the transition only, so a day-long outage mails once.
+            return
+
+        elapsed = ""
+        if self._notify_interval > 0:
+            minutes = self._consecutive_skips * self._notify_interval // 60
+            elapsed = f"（約{minutes}分）"
+        self._send_notice(
+            "【反響メール自動化】処理が継続して見送られています",
+            "エラーが続いているため、反響の取り込みおよびメール送信を"
+            "見送っています。\n\n"
+            f"原因：{reason}\n"
+            f"連続回数：{self._consecutive_skips}回{elapsed}\n\n"
+            "反響メールはメールボックスに残っており、受信から7日以内であれば"
+            "復旧後に自動的に取り込まれます。7日を超えて継続した場合は"
+            "取り込めない反響が生じる可能性がありますので、ご確認ください。")
+        self._stall_notified = True
+
+    def _notify_address(self) -> str:
+        """Where faults are mailed — including when Sheets itself is the fault.
+
+        The address lives in the 設定 sheet, which is unreachable in precisely
+        the outage most worth reporting. So every address read successfully is
+        remembered, with the copy in settings.yaml behind that. A blank cell is
+        not a failure: it is the operator switching notices off, and it still
+        does exactly that.
+        """
+        try:
+            to = str(self._sheets.read_config_value("通知先メールアドレス") or "").strip()
+        except Exception:
+            logger.warning("通知先メールアドレス could not be read — using the last "
+                           "known address so a Sheets outage still reports itself")
+            return self._notify_to_cache or self._notify_fallback
+        if to:
+            self._notify_to_cache = to
+        return to
+
+    def _send_notice(self, subject: str, body: str) -> None:
+        """Send one system notice. Never raises — the cycle matters more."""
+        to = self._notify_address()
+        if not to:
+            return
+        body += ("\n\n管理画面： http://49.212.137.14/\n\n"
+                 "※このメールはシステムが自動送信しています。")
+        try:
+            self._gmail.send(to, subject, EmailAssembler.wrap_html(body), "")
+            logger.info("Notified %s: %s", to, subject)
+        except Exception:
+            # Never let a failed notice break the cycle that raised it.
+            logger.exception("Could not send the admin notification")
+
     def _notify_admin(self, subject_tag: str, status: str) -> None:
         """Mail the operator when a system-level status changes.
 
@@ -269,28 +393,13 @@ class InquiryProcessor:
         not looking. Sent on transitions only, so a lasting fault does not mail
         every five minutes.
         """
-        try:
-            to = self._sheets.read_config_value("通知先メールアドレス")
-        except Exception:
-            logger.exception("Could not read the notification address")
-            return
-        if not to.strip():
-            return
-
         recovered = status == self._TEMPLATE_OK
         subject = (f"【反響メール自動化】{subject_tag}が復旧しました" if recovered
                    else f"【反響メール自動化】{subject_tag}に問題が発生しています")
-        body = (f"{subject_tag}の状態が変化しましたのでお知らせします。\n\n"
-                f"現在の状態：{status}\n\n"
-                "管理画面： http://49.212.137.14/\n\n"
-                "※このメールはシステムが自動送信しています。")
-        try:
-            self._gmail.send(to.strip(), subject,
-                             EmailAssembler.wrap_html(body), "")
-            logger.info("Notified %s: %s", to.strip(), subject)
-        except Exception:
-            # Never let a failed notice break the cycle that raised it.
-            logger.exception("Could not send the admin notification")
+        self._send_notice(
+            subject,
+            f"{subject_tag}の状態が変化しましたのでお知らせします。\n\n"
+            f"現在の状態：{status}")
 
     def _refresh_listings(self) -> None:
         """Re-read WordPress when the cached listings have aged out.

@@ -184,6 +184,8 @@ def build_processor(cfg: dict):
         followup_cfg=followup_cfg,
         wp_refresh_minutes=cfg["wordpress"].get("refresh_minutes", 30),
         templates=templates,
+        notify_cfg={**cfg.get("notify", {}),
+                    "interval_seconds": cfg["gmail"]["poll_interval_seconds"]},
     )
 
     scheduler = None
