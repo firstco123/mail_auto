@@ -168,11 +168,16 @@ class InquiryProcessor:
         try:
             seen_ids = self._sheets.read_seen_message_ids()
         except Exception as e:
-            # Without the set we cannot dedup; process anyway rather than
-            # drop real inquiries, but say so.
-            logger.error("Could not read recorded Message-IDs (%s) — "
-                         "duplicate protection is off this cycle", e)
-            seen_ids = set()
+            # Carrying on without the set was the wrong trade-off: it re-ingests
+            # every reflection still inside the lookback window as a fresh row,
+            # which is what a single Sheets 500 did on 2026-11-26, duplicating
+            # thirteen inquiries at once. Nothing is lost by stopping instead —
+            # the fetch marks no mail seen and the window is days wide, so the
+            # next cycle sees exactly the same mail a few minutes later.
+            logger.error("Could not read recorded Message-IDs (%s) — skipping "
+                         "this cycle rather than risk duplicate rows; the next "
+                         "cycle will re-read the same mail", e)
+            return
 
         for raw in emails:
             try:
