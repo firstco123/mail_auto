@@ -120,15 +120,26 @@ class SheetsClient:
                                attempt + 1, retries, e)
                 time.sleep(delay * (attempt + 1))
 
-    def _records(self, ws: gspread.Worksheet) -> list[dict]:
+    def _records(self, ws: gspread.Worksheet,
+                 keep_text: tuple[int, ...] = ()) -> list[dict]:
         """`get_all_records` with a readable message for the usual sheet-edit slip.
 
         gspread raises when the header row contains duplicates — two blank-header
         columns count — which is easy to cause by hand-editing and otherwise
         surfaces as an opaque traceback.
+
+        `keep_text` names 1-indexed columns gspread must hand back verbatim.
+        Writing 「66913,3685,70363」 raw does keep the commas in the cell, but
+        `get_all_records` numericises every value on the way back, and
+        gspread's numericiser treats those commas as thousands separators and
+        strips them: the cell returns as 66913368570363. Three post IDs arrive
+        fused into one, the follow-up excludes nothing, and the 2nd mail
+        re-offers the same rooms. Fixing the write alone was not enough — the
+        list was being destroyed on the read.
         """
         try:
-            return self._retry(lambda: ws.get_all_records())
+            return self._retry(
+                lambda: ws.get_all_records(numericise_ignore=list(keep_text)))
         except gspread.exceptions.APIError:
             raise
         except gspread.exceptions.GSpreadException as e:
@@ -402,7 +413,8 @@ class SheetsClient:
 
     def read_inquiries(self) -> list[dict]:
         """Return all inquiry rows as dicts (keys = headers)."""
-        return self._records(self._ws("inquiries"))
+        return self._records(self._ws("inquiries"),
+                             keep_text=(_SUGGESTED_COL,))
 
     def get_inquiry(self, inquiry_id: str) -> dict | None:
         for rec in self.read_inquiries():
