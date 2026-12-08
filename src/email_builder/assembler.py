@@ -1,11 +1,14 @@
 from __future__ import annotations
 from datetime import datetime
 
+import logging
 import re
 
 from src.core.models import Inquiry, Property
 from src.email_builder import followup_blocks as fb
 from src.email_builder import template_store as ts
+
+logger = logging.getLogger(__name__)
 
 
 _SIGNATURE = """\
@@ -40,6 +43,11 @@ https://rentmagazine.jp/campaign1/
 さらにネット掲載前の最新情報や、オーナー様の意向で非公開になっている情報等も、ご条件にあわせてご紹介させて頂くことも可能です。
 もちろん、お選び頂いたお部屋の現地まで弊社の車でご案内させて頂きます。
 遠方などの場合は、オンライン内見もご案内させていただいています。"""
+
+# The same block minus its opening line. 「まだまだご紹介しきれない魅力を」 reads
+# as a reference to rooms shown just above, so it cannot lead a mail that showed
+# none. Everything after it stands on its own.
+_CTA_NO_ALTS = "\n".join(_CTA_COMMON.split("\n")[1:]).lstrip("\n")
 
 _OUT_OF_HOURS_NOTE = """\
 ※ 現在営業時間外（10:00〜18:00）のため、翌営業日にご確認のうえご返信いたします。
@@ -97,7 +105,20 @@ class EmailAssembler:
             return None
         # Chosen from vacancy as known right now — for a follow-up that is the
         # live re-check made moments ago, not what was true at intake.
-        tpl = self._templates.usable(kind, ts.vacancy_key(inquiry.is_vacant))
+        variant = ts.variant_key(inquiry.is_vacant, bool(alt_intros))
+        if (kind == ts.THIRD and variant != ts.VACANT
+                and not self._offered_before(inquiry)):
+            # The 3rd mail's wording opens by asking about rooms introduced
+            # earlier. With nothing ever introduced that is false, and this mail
+            # is in fact the customer's first sight of any — which is what the
+            # 2nd mail's wording is written for. It cannot duplicate a mail they
+            # already have: a 2nd mail that used this wording had rooms, which
+            # would have made the check below true (client, 2026-12-08).
+            logger.info("3rd mail for %s: nothing was offered before, so the "
+                        "2nd mail's 「%s」 wording is used instead",
+                        inquiry.id, variant)
+            kind = ts.SECOND
+        tpl = self._templates.usable(kind, variant)
         if tpl is None:
             return None
         prop = inquiry.matched_property
@@ -112,6 +133,16 @@ class EmailAssembler:
             "物件情報": self._property_section(inquiry, property_intro, alt_intros),
         }
         return ts.render(tpl.subject, ctx), ts.render(tpl.body, ctx)
+
+    @staticmethod
+    def _offered_before(inquiry: Inquiry) -> bool:
+        """Has this customer ever been shown a room we picked for them?
+
+        `紹介済み物件ID` records every alternative offered across the sequence,
+        and a follow-up records this mail's own only after it is sent, so during
+        a 2nd or 3rd build this is strictly what the earlier mails carried.
+        """
+        return bool(getattr(inquiry, "suggested_wp_ids", None))
 
     def _signature(self) -> str:
         """The operator's signature when they have written one.
@@ -223,13 +254,26 @@ class EmailAssembler:
         opening = (fb.OPENING_AFTER_CALL.format(staff=self._staff_name, property_name=name)
                    if after_call
                    else fb.OPENING_NORMAL.format(staff=self._staff_name))
+        # Does this mail actually carry a room? Either the enquiry's own, still
+        # free, or an alternative we found just now. Decided per mail: the
+        # search runs again every time, so a sequence moves between these in
+        # either direction as rooms come and go.
+        offers = bool(alt_intros) or (inquiry.matched_property is not None
+                                      and inquiry.is_vacant)
         if after_call:
             # The opening has already named the property and said why we write.
-            lead = (fb.SECOND_LEAD_AFTER_CALL if kind == "2nd"
-                    else fb.THIRD_LEAD_AFTER_CALL)
-        else:
+            if offers:
+                lead = (fb.SECOND_LEAD_AFTER_CALL if kind == "2nd"
+                        else fb.THIRD_LEAD_AFTER_CALL)
+            else:
+                lead = (fb.SECOND_LEAD_NO_ALTS_AFTER_CALL if kind == "2nd"
+                        else fb.THIRD_LEAD_NO_ALTS_AFTER_CALL)
+        elif offers:
             lead = (fb.SECOND_LEAD if kind == "2nd" else fb.THIRD_LEAD).format(
                 property_name=name)
+        else:
+            lead = (fb.SECOND_LEAD_NO_ALTS if kind == "2nd"
+                    else fb.THIRD_LEAD_NO_ALTS).format(property_name=name)
 
         prop = inquiry.matched_property
         body = [self._header_name(inquiry.customer_name), opening, lead]
@@ -238,8 +282,10 @@ class EmailAssembler:
             body += [fb.PROPERTY_BLOCK.format(name=name, url=prop.url,
                                              deal=self._deal_line(prop)),
                      property_intro]
-        else:
+        elif alt_intros:
             body.append(self._alt_section(alt_intros))
+        # With nothing to list, the lead above has already explained that in
+        # full — appending the one-line note as well would say it twice.
 
         body += [fb.VIEWING_PROMPT.format(name=inquiry.customer_name),
                  fb.MEETING]
@@ -304,7 +350,7 @@ class EmailAssembler:
     def _alt_section(self, alt_intros: list[tuple[Property, str]]) -> str:
         """Alternatives block for a follow-up when the room is unavailable."""
         if not alt_intros:
-            return "ご希望に近いお部屋をお探ししております。"
+            return fb.NO_ALTERNATIVES_NOTE
         blocks = []
         for prop, intro in alt_intros:
             free = "（仲介手数料無料）" if prop.is_commission_free else ""
@@ -329,12 +375,20 @@ class EmailAssembler:
         their property was taken when we merely failed to identify it.
         """
         if inquiry.matched_property is None:
+            # Its second line promises rooms as well; the first line alone says
+            # only that we are checking, which stays true with nothing to offer.
+            lead = (_LEAD_UNIDENTIFIED if alt_intros
+                    else _LEAD_UNIDENTIFIED.split("\n")[0])
             return self._alternatives_body(inquiry, alt_intros, visit_invitation,
-                                           _LEAD_UNIDENTIFIED)
+                                           lead)
         if inquiry.is_vacant:
             return self._vacant_body(inquiry, property_intro, visit_invitation)
+        # _LEAD_TAKEN ends 「弊社がオススメの物件をご紹介させていただきます」 and
+        # sits directly above the list, so it cannot stand when the list is
+        # empty.
+        lead = _LEAD_TAKEN if alt_intros else fb.FIRST_LEAD_NO_ALTS
         return self._alternatives_body(inquiry, alt_intros, visit_invitation,
-                                       _LEAD_TAKEN)
+                                       lead)
 
     def _header(self, customer_name: str) -> str:
         return (
@@ -387,10 +441,16 @@ class EmailAssembler:
                 f"{prop.url}\n\n"
                 f"{intro}"
             )
-        alt_section = "\n\n".join(alt_blocks) if alt_blocks else "現在条件に近い物件を検索中です。"
         if alt_blocks:
+            alt_section = "\n\n".join(alt_blocks)
             # Once, after every listing — not repeated per property.
             alt_section = f"{alt_section}\n\n{_INITIAL_COST_NOTE}"
+        else:
+            # This used to read 「現在条件に近い物件を検索中です。」, which sat
+            # directly under a lead that had just said we found nothing — and
+            # promised a search that had already finished. The lead now carries
+            # the whole message, and _join_blocks drops the empty section.
+            alt_section = ""
 
         header = f"{self._header(inquiry.customer_name)}\n\n{lead}"
 
@@ -400,7 +460,7 @@ class EmailAssembler:
             header,
             alt_section,
             visit_invitation,
-            _CTA_COMMON,
+            _CTA_COMMON if alt_blocks else _CTA_NO_ALTS,
             _SCHEDULE_TEMPLATE,
             f"{inquiry.customer_name}様にピッタリなお部屋をしっかりとご紹介させて頂きます！\n"
             "ご返事お待ちしていますので、よろしくお願い申し上げます。",

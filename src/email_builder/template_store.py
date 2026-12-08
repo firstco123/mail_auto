@@ -33,8 +33,14 @@ KINDS = (FIRST, SECOND, THIRD)
 # one invites a viewing, the other reports the room is gone and offers
 # alternatives — so each is edited separately rather than sharing a body with a
 # switching placeholder (client, 2026-10-27).
-VACANT, UNAVAILABLE = "空室あり", "空室なし"
-VACANCIES = (VACANT, UNAVAILABLE)
+VACANT, UNAVAILABLE, NO_ALTERNATIVES = "空室あり", "空室なし", "紹介物件なし"
+# 紹介物件なし is a third variant because a mail that offers nothing is a
+# different mail again: the 空室なし wording promises 「おすすめの物件をご紹介さ
+# せていただきます」 immediately above the list, which reads as a broken promise
+# when the list is empty (client, 2026-12-08). A blank row here does not fall
+# back to the 空室なし wording — it falls back to built-in text written for the
+# case where there is nothing to offer.
+VACANCIES = (VACANT, UNAVAILABLE, NO_ALTERNATIVES)
 
 SUBJECT_ROW = {(k, v): f"{k}メール_件名（{v}）" for k in KINDS for v in VACANCIES}
 BODY_ROW = {(k, v): f"{k}メール_本文（{v}）" for k in KINDS for v in VACANCIES}
@@ -46,9 +52,24 @@ OPT_OUT_ROW = "配信停止案内"
 
 
 def vacancy_key(is_vacant) -> str:
-    """Which variant applies. Unknown vacancy is treated as unavailable, since
-    that wording never asserts a room is still free."""
+    """Which variant applies, ignoring how many alternatives were found.
+
+    Unknown vacancy is treated as unavailable, since that wording never asserts
+    a room is still free. Kept for callers that only know the vacancy.
+    """
     return VACANT if is_vacant else UNAVAILABLE
+
+
+def variant_key(is_vacant, has_alternatives: bool = True) -> str:
+    """Which of the three variants this mail needs.
+
+    `has_alternatives` is what the search returned *for this mail*, not what an
+    earlier mail found: every mail re-runs the selection, so a sequence can move
+    between 空室なし and 紹介物件なし in either direction as rooms come and go.
+    """
+    if is_vacant:
+        return VACANT
+    return UNAVAILABLE if has_alternatives else NO_ALTERNATIVES
 
 # What the operator may write. Anything else is a mistake, not a literal: a stray
 # 「{物件名称}」 would otherwise reach a customer verbatim.

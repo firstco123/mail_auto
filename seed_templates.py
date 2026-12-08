@@ -92,7 +92,12 @@ def current_wording(company: dict) -> dict[tuple[str, str], tuple[str, str]]:
             inq = _sample_inquiry()
             vacant = vacancy == ts.VACANT
             inq.is_vacant = vacant
-            alts = [] if vacant else [(_alt_property(), _MARK["AI紹介文"])]
+            # 紹介物件なし is precisely the no-alternatives case, so its sample
+            # must carry none — the reference text is what the operator copies
+            # into the edit box, and a list there would be a list that mail can
+            # never have.
+            alts = ([] if vacant or vacancy == ts.NO_ALTERNATIVES
+                    else [(_alt_property(), _MARK["AI紹介文"])])
             subject, body = build(inq, _MARK["AI紹介文"] if vacant else "", "", alts)
             # The property section is data-shaped; one placeholder stands for it
             # so the operator never has to hand-write a recommendation list.
@@ -122,8 +127,11 @@ def build_rows(company: dict) -> list[list[str]]:
     rows.append([ts.OPT_OUT_ROW, ""])
     rows.append(["", ""])
     rows.append(["■ 編集欄（メール別）",
-                 "空室あり・空室なしで文面が切り替わります。"
-                 "空欄＝標準文面。送信直前の空室状況で判定されます。"])
+                 "空室あり・空室なし・紹介物件なしの3種類で文面が切り替わります。"
+                 "「紹介物件なし」は、空室なしかつご紹介できる類似物件が"
+                 "0件だった場合に使用されます。"
+                 "空欄＝標準文面（その状況に合わせた文面が自動で使われます）。"
+                 "送信直前の空室状況と類似物件の検索結果で判定されます。"])
     for kind in ts.KINDS:
         for vacancy in ts.VACANCIES:
             rows.append([ts.SUBJECT_ROW[(kind, vacancy)], ""])

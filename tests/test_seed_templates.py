@@ -26,7 +26,8 @@ def _case(kind, vacancy):
     inq = seed._sample_inquiry()
     vacant = vacancy == ts.VACANT
     inq.is_vacant = vacant
-    alts = [] if vacant else [(seed._alt_property(), seed._MARK["AI紹介文"])]
+    alts = ([] if vacant or vacancy == ts.NO_ALTERNATIVES
+            else [(seed._alt_property(), seed._MARK["AI紹介文"])])
     intro = seed._MARK["AI紹介文"] if vacant else ""
     return inq, alts, intro
 

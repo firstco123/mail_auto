@@ -210,8 +210,13 @@ class FollowupScheduler:
         # this retries once the sheet is fixed.
         if self._templates is not None:
             from src.email_builder import template_store as _ts
+            # The variant this mail will really use: alt_intros is already
+            # known here, so a broken 紹介物件なし row blocks exactly the mails
+            # that would have used it, and a broken 空室なし row no longer
+            # blocks a mail that was never going to render it.
             blocking = self._templates.blocking_errors(
-                mail_type, _ts.vacancy_key(inquiry.is_vacant))
+                mail_type,
+                _ts.variant_key(inquiry.is_vacant, bool(alt_intros)))
             if blocking:
                 logger.error("%s template unusable — leaving %s scheduled: %s",
                              mail_type, inquiry.id, "; ".join(blocking))

@@ -109,6 +109,62 @@ THIRD_LEAD = """\
 「まずは比較してみたい」という段階でも大丈夫ですので、
 ご希望に近いお部屋をいくつかあわせてご案内させていただければと思います。"""
 
+# ── nothing to offer ────────────────────────────────────────
+# Used when the search returned no room we can put in front of the customer.
+# These are the built-in wording for the 紹介物件なし templates, and what a
+# blank row falls back to — never the 空室なし leads above, each of which
+# promises a list immediately before the place that list would go.
+#
+# None of them claims we introduced anything earlier. A 3rd mail can be the
+# first one with nothing to show, or the first with something, so wording that
+# opens 「先日ご紹介させていただきました物件は」 would be false (client,
+# 2026-12-08).
+SECOND_LEAD_NO_ALTS = """\
+その後、お部屋探しのご状況はいかがでしょうか。
+お問い合わせいただきました「{property_name}」につきましては、
+現在もご案内が難しい状況が続いております。
+
+ご希望の条件に近いお部屋もあわせてお探ししておりますが、
+現時点ではご紹介できる空室が出ておりません。
+新しいお部屋が出ましたら、すぐにご案内させていただきます。"""
+
+THIRD_LEAD_NO_ALTS = """\
+その後、お部屋探しのご状況はいかがでしょうか。
+
+ご希望に近いお部屋を引き続きお探ししておりますが、
+あいにく現時点では、新たにご紹介できる空室が出ておりません。
+ご希望の条件を少し広げていただけましたら、ご提案の幅が広がりますので、
+下記よりお知らせいただけますと幸いです。"""
+
+# After-call variants: the opening has already named the property.
+SECOND_LEAD_NO_ALTS_AFTER_CALL = """\
+ご希望の条件に近いお部屋もあわせてお探ししておりますが、
+現時点ではご紹介できる空室が出ておりません。
+新しいお部屋が出ましたら、すぐにご案内させていただきます。"""
+
+THIRD_LEAD_NO_ALTS_AFTER_CALL = """\
+ご希望に近いお部屋を引き続きお探ししておりますが、
+あいにく現時点では、新たにご紹介できる空室が出ておりません。
+ご希望の条件を少し広げていただけましたら、ご提案の幅が広がりますので、
+下記よりお知らせいただけますと幸いです。"""
+
+# The 1st mail still has to report that the room the customer asked about has
+# gone — that is the reason for writing — but it must not go on to promise
+# rooms it does not have.
+FIRST_LEAD_NO_ALTS = """\
+せっかくお問い合わせいただきましたが、タッチ差でお申し込みが入ってしまい、
+ご紹介できない状況となってしまいました。
+
+あいにく現在、ご希望に近い条件でご案内できるお部屋がございませんでした。
+ご希望の条件をお知らせいただけましたら、
+あらためてお探ししてご連絡させていただきます。"""
+
+# Stands in for the property list when there is none, so a template that keeps
+# {物件情報} does not leave a hole where the customer expects rooms. The leads
+# above already explain the situation, so it stays to one line.
+NO_ALTERNATIVES_NOTE = "ご希望に近いお部屋をお探ししております。"
+
+
 # In the after-call variant the opening has already named the property and given
 # the reason for writing, so these drop that sentence and keep only the pitch.
 SECOND_LEAD_AFTER_CALL = """\

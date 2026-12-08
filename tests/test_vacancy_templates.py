@@ -10,6 +10,10 @@ that is a live re-read moments earlier, not what was true at intake days ago
 editing "the template" could not change them. They now come from the sheet, and
 must apply to the built-in bodies too — otherwise editing the signature would
 only work for someone who had also customised the body.
+
+A gone room now picks between two variants depending on whether the search
+found anything, so the cases below that mean "空室なし" hand over an
+alternative. 紹介物件なし has its own file (client, 2026-12-08).
 """
 import unittest
 from datetime import datetime
@@ -38,6 +42,11 @@ def _inq(vacant=True):
                    customer_email="a@b.c", inquiry_property_name="物件A",
                    inquiry_property_url="", raw_body="", is_vacant=vacant,
                    matched_property=_prop(vacant))
+
+
+def _alt():
+    """One alternative, so a gone room selects 空室なし rather than 紹介物件なし."""
+    return [(_prop(True), "おすすめ紹介文")]
 
 
 def _store(rows):
@@ -69,7 +78,7 @@ class TestVacancyChoosesTheTemplate(unittest.TestCase):
         self.assertIn("内見のご案内 大寺 啓未", body)
 
     def test_a_gone_room_uses_the_unavailable_wording(self):
-        subject, body = self.a.build_first_mail_parts(_inq(False), "", "", [])
+        subject, body = self.a.build_first_mail_parts(_inq(False), "", "", _alt())
         self.assertEqual(subject, "空室なし件名")
         self.assertIn("募集終了のご案内 大寺 啓未", body)
 
@@ -77,7 +86,7 @@ class TestVacancyChoosesTheTemplate(unittest.TestCase):
         """Never assert a room is free on the strength of not knowing."""
         inq = _inq(True)
         inq.is_vacant = None
-        _, body = self.a.build_first_mail_parts(inq, "", "", [])
+        _, body = self.a.build_first_mail_parts(inq, "", "", _alt())
         self.assertIn("募集終了のご案内", body)
 
     def test_each_mail_has_its_own_pair(self):
@@ -85,7 +94,8 @@ class TestVacancyChoosesTheTemplate(unittest.TestCase):
             **_both(ts.FIRST, "1st空室あり", "1st空室なし"),
             **_both(ts.SECOND, "2nd空室あり", "2nd空室なし"),
         }))
-        self.assertIn("1st空室なし", a.build_first_mail_parts(_inq(False), "", "", [])[1])
+        self.assertIn("1st空室なし",
+                      a.build_first_mail_parts(_inq(False), "", "", _alt())[1])
         self.assertIn("2nd空室あり", a.build_second_mail_parts(_inq(True), "", "", [])[1])
 
     def test_one_variant_configured_leaves_the_other_on_the_built_in(self):
@@ -96,7 +106,7 @@ class TestVacancyChoosesTheTemplate(unittest.TestCase):
         self.assertIn("空室ありのみ編集",
                       a.build_first_mail_parts(_inq(True), "", "", [])[1])
         self.assertIn("この度はお問い合わせ頂きありがとうございます",
-                      a.build_first_mail_parts(_inq(False), "", "", [])[1])
+                      a.build_first_mail_parts(_inq(False), "", "", _alt())[1])
 
 
 class TestBlockingIsPerVariant(unittest.TestCase):
