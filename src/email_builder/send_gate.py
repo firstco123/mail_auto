@@ -17,6 +17,17 @@ GATE_AUTO = "auto_send"
 GATE_CONFIRM = "requires_confirmation"
 GATE_BLOCKED = "blocked"
 
+# The 設定 switch that governs first mails. Renamed from 自動送信有効 because that
+# name claimed more than the switch did: follow-ups never consulted it and send
+# on their own schedule, so an operator reading 「自動送信有効 = FALSE」 believed
+# nothing was being sent automatically while 2nd and 3rd mails went out
+# (client, 2026-12-09). The name now states exactly what it controls.
+FIRST_MAIL_AUTO_KEY = "ファーストメール自動送信"
+# Still read so a sheet that has not been migrated keeps working: the rename
+# lands in the sheet and in code at different moments, and the switch must not
+# silently revert to off in between.
+LEGACY_AUTO_KEY = "自動送信有効"
+
 
 def is_business_hours() -> bool:
     now = datetime.now().time()
@@ -42,10 +53,15 @@ class SendGate:
         body_check: CheckResult,
         draft_check: CheckResult,
         auto_send_conditions: dict,
+        halted: bool = False,
     ) -> str:
         """
         Returns one of: GATE_AUTO, GATE_CONFIRM, GATE_BLOCKED.
         Priority: BLOCKED > CONFIRM > AUTO.
+
+        `halted` is the operator's emergency stop. It outranks every per-mail
+        setting, and the caller passes True when the 設定 sheet cannot be read
+        at all — an unreadable switch must not be read as permission to send.
         """
         # Hard block: safety checks failed
         if not body_check.is_clean or not draft_check.is_clean:
@@ -59,6 +75,11 @@ class SendGate:
         if inquiry.followup_status in {"追客停止", "返信あり"}:
             return GATE_BLOCKED
 
+        # The operator's emergency stop, and the same answer when the sheet
+        # holding it could not be read.
+        if halted:
+            return GATE_CONFIRM
+
         # Global safety switch overrides all per-condition settings
         if self._global_confirm:
             return GATE_CONFIRM
@@ -68,7 +89,8 @@ class SendGate:
         # what setup_sheets.py seeds and what the operator actually sees in the
         # sheet: this read asked for "auto_send_all" while the sheet only ever
         # contained 自動送信有効, so the switch silently did nothing.
-        if auto_send_conditions.get("自動送信有効", False):
+        if (auto_send_conditions.get(FIRST_MAIL_AUTO_KEY, False)
+                or auto_send_conditions.get(LEGACY_AUTO_KEY, False)):
             return GATE_AUTO
 
         # Future: map inquiry type to a condition key and check

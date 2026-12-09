@@ -86,6 +86,10 @@ PLACEHOLDERS: dict[str, str] = {
     "最寄駅": "最寄駅（沿線名を含む）",
     "担当者名": "担当者名",
     "署名": "会社署名（住所・TEL等）",
+    # Optional, and only to choose where the notice sits. Left out, it is placed
+    # just above 署名; in business hours it resolves to nothing either way.
+    "営業時間外案内": "営業時間外の案内文（営業時間内は自動的に消えます。"
+                      "省略した場合は{署名}の直前に入ります）",
 }
 
 _TOKEN = re.compile(r"\{([^{}]*)\}")

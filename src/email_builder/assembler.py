@@ -53,6 +53,14 @@ _OUT_OF_HOURS_NOTE = """\
 ※ 現在営業時間外（10:00〜18:00）のため、翌営業日にご確認のうえご返信いたします。
 お急ぎの場合は、翌営業日に改めてご連絡をいただけますと幸いです。"""
 
+# The placeholder an operator may position themselves. Templates that do not
+# carry it still get the note, inserted just above {署名} — the client asked for
+# the note above their signature rather than below it, and every one of their
+# nine bodies ends with {署名}, so that marker is where it goes
+# (client, 2026-12-09). A body with neither marker takes it at the end.
+NOTE_TOKEN = "営業時間外案内"
+_SIGNATURE_TOKEN = "署名"
+
 def _join_blocks(parts: list[str]) -> str:
     """Join body sections with exactly one blank line between them.
 
@@ -88,15 +96,43 @@ class EmailAssembler:
     """
 
     def __init__(self, company: dict, is_business_hours: bool, templates=None,
-                 show_deal_type: bool = True):
+                 show_deal_type: bool = True, out_of_hours_note: str | None = None):
         self._co = company
         self._in_hours = is_business_hours
         self._show_deal_type = show_deal_type
+        # None: the 設定 row is absent, so the built-in wording stands.
+        # "":   the client emptied the row, so no note is added at all.
+        self._hours_note = out_of_hours_note
         # A TemplateStore, or None to always use the built-in text. `usable()`
         # returns None for an unconfigured mail, which is the normal case until
         # the client edits the sheet — a *broken* template never reaches here,
         # because the caller refuses to send while blocking_errors() is non-empty.
         self._templates = templates
+
+    def _note(self) -> str:
+        """The 営業時間外 notice for this mail, or "" when none belongs on it."""
+        if self._in_hours:
+            return ""
+        if self._hours_note is None:
+            return _OUT_OF_HOURS_NOTE
+        return self._hours_note.strip()
+
+    @staticmethod
+    def _with_note_slot(body: str) -> str:
+        """Give a template body a place for the notice if it has none.
+
+        Returned text still holds the token: substitution fills it with the
+        notice or with nothing, so one template serves both hours.
+        """
+        if f"{{{NOTE_TOKEN}}}" in body:
+            return body
+        sig = f"{{{_SIGNATURE_TOKEN}}}"
+        slot = f"{{{NOTE_TOKEN}}}"
+        if sig in body:
+            # Before the first signature, not every one: a body that somehow
+            # repeats it would otherwise carry the notice twice.
+            return body.replace(sig, f"{slot}\n\n{sig}", 1)
+        return f"{body}\n\n{slot}"
 
     def _rendered(self, kind: str, inquiry: Inquiry, property_intro: str,
                   alt_intros: list[tuple[Property, str]]) -> tuple[str, str] | None:
@@ -131,8 +167,18 @@ class EmailAssembler:
             "担当者名": self._staff_name,
             "署名": self._signature(),
             "物件情報": self._property_section(inquiry, property_intro, alt_intros),
+            NOTE_TOKEN: self._note(),
         }
-        return ts.render(tpl.subject, ctx), ts.render(tpl.body, ctx)
+        # A body only gains a slot when there is something to put in it, so an
+        # in-hours mail is byte-for-byte what it was before this existed. A
+        # template that places the token itself still resolves it to "" in
+        # hours, leaving whatever spacing the operator chose around it.
+        body = tpl.body
+        if self._note():
+            body = self._with_note_slot(body)
+        # The subject never takes the notice, whatever the template says.
+        return (ts.render(tpl.subject, {**ctx, NOTE_TOKEN: ""}),
+                ts.render(body, ctx))
 
     @staticmethod
     def _offered_before(inquiry: Inquiry) -> bool:
@@ -303,8 +349,7 @@ class EmailAssembler:
                  fb.LINE_INVITE.format(url=self._co.get("line_url", "")),
                  fb.CLOSING]
 
-        if not self._in_hours:
-            body.append(_OUT_OF_HOURS_NOTE)
+        body.append(self._note())
         body.append(self._opt_out_text())
         body.append(self._signature())
         return subject, _join_blocks(body)
@@ -414,7 +459,7 @@ class EmailAssembler:
                 f"{property_intro}\n"
             )
 
-        hours_note = f"\n{_OUT_OF_HOURS_NOTE}\n" if not self._in_hours else ""
+        hours_note = self._note()
 
         return _join_blocks([
             self._header(inquiry.customer_name),
@@ -454,7 +499,7 @@ class EmailAssembler:
 
         header = f"{self._header(inquiry.customer_name)}\n\n{lead}"
 
-        hours_note = f"\n{_OUT_OF_HOURS_NOTE}\n" if not self._in_hours else ""
+        hours_note = self._note()
 
         return _join_blocks([
             header,

@@ -57,7 +57,7 @@ def main() -> None:
         raw_body="「都市生活を楽しみたい方に」を内見希望です。初期費用も教えてください。",
         is_vacant=True,
         matched_property=PROP,
-        status="自動送信可",
+        status="送信確認待ち",
     )
 
     assembler = EmailAssembler(cfg["company"], is_business_hours=True)
@@ -70,7 +70,7 @@ def main() -> None:
     print(f"  customer email : {TEST_EMAIL}")
     print(f"  property       : {PROP.name}")
     print(f"  draft length   : {len(body_plain)} chars")
-    print("Open the admin panel and review it under '自動送信可'.")
+    print("Open the admin panel and review it under '送信確認待ち'.")
 
 
 if __name__ == "__main__":

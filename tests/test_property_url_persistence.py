@@ -131,6 +131,10 @@ class TestAFollowupNeverPromisesAMissingUrl(unittest.TestCase):
         from src.scheduling.followup_scheduler import FollowupScheduler
         s = FollowupScheduler.__new__(FollowupScheduler)
         s._sheets = MagicMock()
+        # See the note in test_followup_scheduler: an unconfigured
+        # mock would answer the emergency stop with a truthy mock.
+        s._sheets.read_send_halted.return_value = False
+        s._sheets.read_config_text.return_value = None
         s._wp = MagicMock()
         s._wp.get_property_by_url.return_value = prop
         s._wp.resolve_by_formal_name.return_value = (None, "")

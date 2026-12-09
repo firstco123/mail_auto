@@ -50,6 +50,12 @@ class TestSendFollowup(unittest.TestCase):
         gmail = MagicMock()
         gmail.send.return_value = "<sent-mid@rentmagazine.jp>"
         sheets = MagicMock()
+        # A real SheetsClient answers these with a bool and with text;
+        # an unconfigured MagicMock answers every call with a truthy mock,
+        # which would read as 「全自動送信停止」 and stop the very send
+        # these tests exist to exercise.
+        sheets.read_send_halted.return_value = False
+        sheets.read_config_text.return_value = None
         return FollowupScheduler(
             sheets=sheets, gmail=gmail, wp=wp, generator=gen, scorer=scorer,
             company={"staff_name": "担当者"}, cfg={"steps": [{"days": 2}, {"days": 3}],
@@ -118,6 +124,12 @@ class TestFollowupContentScreening(unittest.TestCase):
         gmail = MagicMock()
         gmail.send.return_value = "<sent-mid@rentmagazine.jp>"
         sheets = MagicMock()
+        # A real SheetsClient answers these with a bool and with text;
+        # an unconfigured MagicMock answers every call with a truthy mock,
+        # which would read as 「全自動送信停止」 and stop the very send
+        # these tests exist to exercise.
+        sheets.read_send_halted.return_value = False
+        sheets.read_config_text.return_value = None
         checker = MagicMock()
         checker.check_generated.return_value = CheckResult(
             is_clean=is_clean,

@@ -26,15 +26,20 @@ from flask_wtf.csrf import CSRFError, CSRFProtect
 from werkzeug.exceptions import HTTPException
 
 from src.config_loader import load_config
-from src.core.models import Inquiry
+from src.core.models import (
+    STATUS_AWAITING_SEND, STATUS_AWAITING_SEND_LEGACY, Inquiry,
+)
 from src.email_builder.assembler import EmailAssembler
 from src.integrations.gmail_client import GmailClient
 from src.integrations.sheets_client import SheetsClient
 
 logger = logging.getLogger(__name__)
 
-# Statuses the operator filters by, in display order
-STATUS_ORDER = ["自動送信可", "処理中", "処理中断", "要確認", "NG検出",
+# Statuses the operator filters by, in display order. The legacy name sits
+# beside the current one so rows written before the 2026-12-09 rename are still
+# placed and coloured rather than falling to the end of the list unrecognised.
+STATUS_ORDER = [STATUS_AWAITING_SEND, STATUS_AWAITING_SEND_LEGACY,
+                "処理中", "処理中断", "要確認", "NG検出",
                 "送信済み", "返信あり", "配信停止"]
 
 

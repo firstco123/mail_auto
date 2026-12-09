@@ -64,7 +64,7 @@
             {% set st = r.get('ステータス') %}
             <span class="badge bg-{{
               'success' if st == '送信済み' else
-              'primary' if st == '自動送信可' else
+              'primary' if st in ('送信確認待ち','自動送信可') else
               'danger'  if st in ('要確認','NG検出','処理中断') else
               'warning text-dark' if st == '処理中' else
               'info'    if st == '返信あり' else 'secondary' }}">{{ st }}</span>

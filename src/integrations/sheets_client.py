@@ -29,6 +29,20 @@ _TRANSIENT_ERRORS = (
     google_auth_exceptions.RefreshError,
 )
 
+# The operator's emergency stop. One switch covering every mail, because the
+# per-mail settings are the wrong tool in the moment someone notices a mail they
+# did not expect: they would have to find and change three of them while mail
+# keeps going out (client, 2026-12-09).
+SEND_HALT_KEY = "全自動送信停止"
+# The 営業時間外 notice. Operator-editable text rather than a fixed string because
+# it is the one sentence in an out-of-hours mail that makes a promise about when
+# a human will answer, and only the client knows what that promise should be.
+HOURS_NOTE_KEY = "営業時間外案内文"
+# What an operator may plausibly type into a stop switch. Deliberately wider
+# than the "true" this file accepts elsewhere: 「はい」 in the brake must stop
+# the mail, not be read as "not true, therefore send".
+_TRUTHY = ("true", "yes", "on", "1", "はい", "有効", "停止")
+
 # ── row positions (1-indexed, row 1 = header) ──────────────────────────────
 _VACANCY_COL = 7        # "空室有無"
 _STATUS_COL = 8         # "ステータス"
@@ -362,6 +376,41 @@ class SheetsClient:
         except Exception:
             logger.exception("Could not read 設定 key %s", key)
         return ""
+
+    def read_config_text(self, key: str) -> str | None:
+        """One raw 設定 value, or None when the row is absent or unreadable.
+
+        `read_config_value` cannot express the difference, and for operator text
+        it matters: a row the client deliberately emptied means "do not use this
+        text", while a missing row means "the client has not been asked yet" and
+        should fall back to the built-in wording.
+        """
+        try:
+            for r in self._records(self._ws("config")):
+                if str(r.get("設定キー", "")).strip() == key:
+                    return str(r.get("値", ""))
+        except Exception:
+            logger.exception("Could not read 設定 key %s", key)
+        return None
+
+    def read_send_halted(self) -> bool:
+        """The operator's emergency stop — True also when it cannot be read.
+
+        Every other config read fails towards "carry on", which is right for a
+        preference and wrong for a brake: if the sheet holding the stop switch is
+        unreachable, we cannot know whether the client has pulled it, and the
+        safe reading of "unknown" is "stopped" (client, 2026-12-09).
+        """
+        try:
+            for r in self._records(self._ws("config")):
+                if str(r.get("設定キー", "")).strip() == SEND_HALT_KEY:
+                    return str(r.get("値", "")).strip().lower() in _TRUTHY
+            return False
+        except Exception:
+            logger.exception("Could not read 設定 key %s — treating every mail "
+                             "as halted until the sheet is readable again",
+                             SEND_HALT_KEY)
+            return True
 
     def set_config(self, key: str, value: str, note: str = "") -> None:
         """Upsert one 設定 row.

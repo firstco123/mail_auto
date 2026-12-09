@@ -9,6 +9,7 @@ from src.email_builder import followup_blocks
 from src.email_builder.assembler import EmailAssembler
 from src.core.inquiry_processor import _INCLUDE_VISIT_INVITATION
 from src.email_builder.send_gate import is_business_hours
+from src.integrations.sheets_client import HOURS_NOTE_KEY
 from src.matching import scoring_config
 
 logger = logging.getLogger(__name__)
@@ -76,6 +77,18 @@ class FollowupScheduler:
             return True          # the duty applies until told otherwise
         return v.strip().lower() not in ("false", "no", "off", "いいえ")
 
+    def _hours_note(self) -> str | None:
+        """The operator's 営業時間外案内文, or None to use the built-in wording.
+
+        A follow-up only ever sends inside business hours today, so this is
+        normally unused — it is read anyway so the wording is already right if
+        the per-mail send windows are ever enabled.
+        """
+        try:
+            return self._sheets.read_config_text(HOURS_NOTE_KEY)
+        except Exception:
+            return None
+
     # ── lifecycle ────────────────────────────────────────────────────────────
 
     def start(self) -> None:
@@ -101,6 +114,13 @@ class FollowupScheduler:
     def scan_and_send(self) -> None:
         if not is_business_hours():
             logger.debug("Outside business hours — skipping follow-up scan")
+            return
+        # The emergency stop, checked before the candidates are even read so a
+        # halted scan touches nothing. Nothing is lost: 次回追客予定日 is left
+        # alone, so every due mail is still due when the stop is released.
+        if self._sheets.read_send_halted():
+            logger.warning("全自動送信停止 is set — no follow-up is sent this "
+                           "scan; every due mail stays scheduled")
             return
         now = datetime.now()
         try:
@@ -134,6 +154,14 @@ class FollowupScheduler:
 
     def _send_followup(self, rec: dict) -> None:
         inquiry = Inquiry.from_sheets_record(rec)
+
+        # Re-checked per mail, not just once per scan: a scan with many due
+        # mails runs for minutes (an AI call and a WordPress re-check each), and
+        # a stop pulled while it runs has to stop the rest of the batch.
+        if self._sheets.read_send_halted():
+            logger.warning("全自動送信停止 set mid-scan — %s stays scheduled",
+                           inquiry.id)
+            return
 
         decision = decide_followup(inquiry.followup_count, self._steps, self._max)
         if decision is None:
@@ -204,7 +232,8 @@ class FollowupScheduler:
                                    *(t for _, t in alt_intros)] if s and s.strip()]
         assembler = EmailAssembler(self._company, is_business_hours(),
                                    templates=self._templates,
-                                   show_deal_type=self._show_deal_type())
+                                   show_deal_type=self._show_deal_type(),
+                                   out_of_hours_note=self._hours_note())
         # A broken 2nd/3rd template must not send the previous wording, and must
         # not consume the scheduled slot either: leave 次回追客予定日 untouched so
         # this retries once the sheet is fixed.

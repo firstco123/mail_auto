@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 
 from src.ai.content_checker import ContentChecker
 from src.ai.draft_generator import DraftGenerator
-from src.core.models import Inquiry, Property
+from src.core.models import STATUS_AWAITING_SEND, Inquiry, Property
 from src.core.reflection import Reflection, identify
 from src.email_builder import template_store as ts
 from src.email_builder.assembler import EmailAssembler
@@ -15,7 +15,7 @@ from src.email_builder.send_gate import (
     GATE_AUTO, GATE_BLOCKED, GATE_CONFIRM, SendGate, is_business_hours
 )
 from src.integrations.gmail_client import GmailClient
-from src.integrations.sheets_client import SheetsClient
+from src.integrations.sheets_client import HOURS_NOTE_KEY, SheetsClient
 from src.integrations.wp_client import WordPressClient
 from src.matching import area, portal_matcher, scoring_config
 from src.matching.property_scorer import PropertyScorer
@@ -118,6 +118,13 @@ class InquiryProcessor:
         # specification, so selection still works before the first read and if
         # the sheet is unreadable.
         self._scoring = scoring_config.ScoringConfig()
+        # The emergency stop, re-read each cycle. False here rather than True so
+        # a processor built for a test does not refuse to send; production sets
+        # it from the sheet before the first mail is drafted.
+        self._halted = False
+        # The operator's 営業時間外案内文. None means the 設定 row is absent and the
+        # built-in wording applies; "" means they emptied it deliberately.
+        self._hours_note: str | None = None
         followup_cfg = followup_cfg or {}
         self._followup_enabled = followup_cfg.get("enabled", False)
         steps = followup_cfg.get("steps", [{"days": 2}])
@@ -189,6 +196,14 @@ class InquiryProcessor:
 
         self._show_deal_type = self._sheets.read_config_value(
             "取引態様をメールに表示") .strip().lower() not in ("false", "no", "off", "いいえ")
+
+        # Read before anything is drafted, so a stop pulled mid-cycle takes
+        # effect on the next cycle rather than part-way through this one.
+        self._halted = self._sheets.read_send_halted()
+        if self._halted:
+            logger.warning("全自動送信停止 is set — every mail this cycle will "
+                           "wait for confirmation")
+        self._hours_note = self._sheets.read_config_text(HOURS_NOTE_KEY)
 
         # Selection thresholds live in the 設定 sheet so the client can tune them
         # without a deploy. Re-read every cycle: an edit should take effect on
@@ -604,15 +619,17 @@ class InquiryProcessor:
         self._sheets.update_status(inquiry.id, "処理中")
 
         # ── Step 8: send gate ────────────────────────────────────────────────
-        gate_result = self._gate.evaluate(inquiry, body_check, draft_check, auto_conditions)
+        gate_result = self._gate.evaluate(inquiry, body_check, draft_check,
+                                          auto_conditions, halted=self._halted)
 
         if gate_result == GATE_BLOCKED:
             self._sheets.update_status(inquiry.id, "要確認")
             logger.info("Inquiry %s → 要確認 (send gate blocked)", inquiry.id)
 
         elif gate_result == GATE_CONFIRM:
-            self._sheets.update_status(inquiry.id, "自動送信可")
-            logger.info("Inquiry %s → 自動送信可 (awaiting confirmation)", inquiry.id)
+            self._sheets.update_status(inquiry.id, STATUS_AWAITING_SEND)
+            logger.info("Inquiry %s → %s (awaiting confirmation)",
+                        inquiry.id, STATUS_AWAITING_SEND)
 
         elif gate_result == GATE_AUTO:
             try:
@@ -929,7 +946,8 @@ class InquiryProcessor:
 
         assembler = EmailAssembler(self._company, is_business_hours(),
                                    templates=self._templates,
-                                   show_deal_type=self._show_deal_type)
+                                   show_deal_type=self._show_deal_type,
+                                   out_of_hours_note=self._hours_note)
         subject, body_plain = assembler.build_first_mail_parts(
             inquiry, intro, invitation, alt_intros)
         ai_segments = [s for s in [intro, invitation,

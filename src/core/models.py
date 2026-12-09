@@ -6,6 +6,14 @@ from zoneinfo import ZoneInfo
 
 _JST = ZoneInfo("Asia/Tokyo")
 
+# A first mail that is drafted and waiting for someone to press send. It used to
+# read 自動送信可, which an operator scanning the panel reads as 「送信してよい」 —
+# a statement about permission, not a request for action (client, 2026-12-09).
+STATUS_AWAITING_SEND = "送信確認待ち"
+# What the same state was called until 2026-12-09. Rows written before the rename
+# keep it, and the panel must still place and colour them.
+STATUS_AWAITING_SEND_LEGACY = "自動送信可"
+
 
 def fmt_dt(dt: Optional[datetime]) -> str:
     """Format a timestamp for the spreadsheet, always in JST.
