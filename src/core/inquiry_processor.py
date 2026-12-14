@@ -72,6 +72,11 @@ class InquiryProcessor:
     fetch → parse → NG check → property lookup → AI draft → NG check → send gate.
     """
 
+    # Published-status memories, declared on the class as well as in __init__
+    # because several tests build a processor with __new__; a missing attribute
+    # here would abort the cycle rather than skip a diagnostic.
+    _last_config_status = None
+
     def __init__(
         self,
         gmail: GmailClient,
@@ -99,6 +104,7 @@ class InquiryProcessor:
         self._templates = templates
         self._last_template_status = None
         self._last_ai_status = None
+        self._last_config_status = None
         # Fault notification. The recipient normally comes from the 設定 sheet
         # so it can be changed without a deploy, but a Sheets outage is exactly
         # when a notice matters most and that sheet is what is unreachable —
@@ -154,6 +160,9 @@ class InquiryProcessor:
         lasting Sheets outage is indistinguishable from a quiet week to anyone
         not reading the log (client, 2026-12-01).
         """
+        # Cleared each cycle so a sheet that has been tidied stops being
+        # reported; the reads below set it again if the problem is still there.
+        self._sheets.sheet_shape_warning = None
         try:
             reason = self._poll_once()
         except Exception as e:
@@ -203,6 +212,7 @@ class InquiryProcessor:
         if self._halted:
             logger.warning("全自動送信停止 is set — every mail this cycle will "
                            "wait for confirmation")
+        self._publish_config_health()
         self._hours_note = self._sheets.read_config_text(HOURS_NOTE_KEY)
 
         # Selection thresholds live in the 設定 sheet so the client can tune them
@@ -248,6 +258,35 @@ class InquiryProcessor:
 
     TEMPLATE_STATUS_KEY = "テンプレート状態"
     _TEMPLATE_OK = "正常"
+    CONFIG_STATUS_KEY = "設定読み取り状態"
+
+    def _publish_config_health(self) -> None:
+        """Say in the sheet why the 設定 sheet is not being read cleanly.
+
+        A settings read that fails holds every mail, and until now it did so in
+        the log only: the client switched auto-send on, nothing sent, and the
+        reason was invisible to them for a day (client, 2026-12-11). Published
+        and mailed on change, like the template and AI statuses.
+        """
+        if getattr(self._sheets, "halt_from_error", False):
+            status = ("設定シートを読み取れないため、安全側として自動送信を停止して"
+                      "います。復旧すると自動的に再開します")
+        elif getattr(self._sheets, "sheet_shape_warning", None):
+            status = (f"シート「{self._sheets.sheet_shape_warning}」で、見出しの"
+                      "ない列に値が入力されています。見出しのある列のみ読み取って"
+                      "動作していますが、不要な値は削除してください")
+        else:
+            status = self._TEMPLATE_OK
+        if status == self._last_config_status:
+            return
+        if self._last_config_status is not None:
+            self._notify_admin("設定読み取り", status)
+        try:
+            self._sheets.set_config(self.CONFIG_STATUS_KEY, status,
+                                    "設定シートの読み取り状況（システムが自動更新）")
+        except Exception:
+            logger.exception("Could not publish %s", self.CONFIG_STATUS_KEY)
+        self._last_config_status = status
 
     def _templates_ready(self) -> bool:
         """Re-read the templates and publish their health. False stops the cycle.

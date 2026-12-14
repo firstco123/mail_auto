@@ -63,6 +63,13 @@ _INQUIRY_CITY_COL = 22  # "問い合わせエリア" — 市区町村, carried t
 
 
 class SheetsClient:
+    # Why the last read was less than clean, for the poller to publish. Declared
+    # on the class because the tests build clients with __new__ and never run
+    # __init__, and an attribute missing there would turn a diagnostic into an
+    # AttributeError in the middle of a send decision.
+    sheet_shape_warning: str | None = None
+    halt_from_error: bool = False
+
     def __init__(self, service_account_json: str, spreadsheet_id: str, sheet_names: dict):
         creds = Credentials.from_service_account_file(service_account_json, scopes=_SCOPES)
         gc = gspread.authorize(creds)
@@ -156,11 +163,44 @@ class SheetsClient:
                 lambda: ws.get_all_records(numericise_ignore=list(keep_text)))
         except gspread.exceptions.APIError:
             raise
-        except gspread.exceptions.GSpreadException as e:
-            raise RuntimeError(
-                f"シート「{ws.title}」の見出し行を読み取れません"
-                f"（見出しの重複や空欄が原因です）: {e}"
-            ) from e
+        except gspread.exceptions.GSpreadException:
+            # Recovered rather than raised. One value typed to the right of the
+            # headed columns widens the used range, and every blank header after
+            # it becomes a duplicate ''. gspread refuses the entire sheet for
+            # that, which is how a single stray 「false」 in L2 took every 設定
+            # read offline for a day — the auto-send switch included, so the
+            # client turned it on and nothing sent (client, 2026-12-11). The
+            # headed columns are still perfectly readable, so read those.
+            logger.warning(
+                "Sheet %s has blank or duplicated headers — reading only the "
+                "columns that have one. Check for values typed outside the "
+                "headed columns.", ws.title)
+            self.sheet_shape_warning = ws.title
+            return self._records_from_values(ws, keep_text)
+
+    def _records_from_values(self, ws: gspread.Worksheet,
+                             keep_text: tuple[int, ...] = ()) -> list[dict]:
+        """Rebuild `get_all_records` output, skipping unheaded columns.
+
+        Values are numericised exactly as gspread would, so a sheet read through
+        this path hands back the same types as one read normally — a recovery
+        that silently turned every number into a string would be its own bug.
+        """
+        rows = self._retry(lambda: ws.get_all_values()) or []
+        if not rows:
+            return []
+        headed = [(i, str(h).strip()) for i, h in enumerate(rows[0])
+                  if str(h).strip()]
+        records = []
+        for row in rows[1:]:
+            rec = {}
+            for i, name in headed:
+                raw = row[i] if i < len(row) else ""
+                rec[name] = (raw if (i + 1) in keep_text
+                             else gspread.utils.numericise(
+                                 raw, empty2zero=False, default_blank=""))
+            records.append(rec)
+        return records
 
     # ── inquiry write / update ──────────────────────────────────────────────
 
@@ -401,6 +441,7 @@ class SheetsClient:
         unreachable, we cannot know whether the client has pulled it, and the
         safe reading of "unknown" is "stopped" (client, 2026-12-09).
         """
+        self.halt_from_error = False
         try:
             for r in self._records(self._ws("config")):
                 if str(r.get("設定キー", "")).strip() == SEND_HALT_KEY:
@@ -410,6 +451,10 @@ class SheetsClient:
             logger.exception("Could not read 設定 key %s — treating every mail "
                              "as halted until the sheet is readable again",
                              SEND_HALT_KEY)
+            # Separated from a deliberate stop so the poller can say which it
+            # was: holding every mail is the same outcome either way, but only
+            # one of them is something the client chose.
+            self.halt_from_error = True
             return True
 
     def set_config(self, key: str, value: str, note: str = "") -> None:

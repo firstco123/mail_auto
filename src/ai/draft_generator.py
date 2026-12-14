@@ -45,12 +45,25 @@ class DraftGenerator:
 
     # ── public ───────────────────────────────────────────────────────────────
 
+    @staticmethod
+    def _access_text(prop: Property) -> str:
+        """What the listing page says about getting there, or 「情報なし」.
+
+        Handed to the model as one finished phrase rather than as separate line,
+        station and walk fields: a missing walk time then simply leaves the
+        phrase shorter, where a format slot had to be filled with something and
+        was filled with 99999.
+        """
+        line, station, walk = prop.stated_access
+        if not station:
+            return "情報なし"
+        where = f"{line}「{station}」駅" if line else f"「{station}」駅"
+        return f"{where}から徒歩約{walk}分" if walk else where
+
     def generate_property_intro(self, prop: Property) -> str:
         prompt = self._property_intro_tpl.format(
             property_name=prop.name,
-            train_line=prop.train_line,
-            nearest_station=prop.nearest_station,
-            walk_minutes=prop.walk_minutes,
+            access=self._access_text(prop),
             layout=prop.layout,
             rent=f"{prop.rent:,}",
             management_fee=f"{prop.management_fee:,}",
@@ -66,14 +79,11 @@ class DraftGenerator:
         common = list(set(original.category) & set(alt.category))
         prompt = self._alt_intro_tpl.format(
             original_name=original.name,
-            original_station=original.nearest_station,
-            original_line=original.train_line,
+            original_access=self._access_text(original),
             original_layout=original.layout,
             original_category="、".join(original.category),
             alt_name=alt.name,
-            alt_line=alt.train_line,
-            alt_station=alt.nearest_station,
-            alt_walk=alt.walk_minutes,
+            alt_access=self._access_text(alt),
             alt_layout=alt.layout,
             alt_rent=f"{alt.rent:,}",
             alt_category="、".join(alt.category) if alt.category else "なし",

@@ -1,10 +1,42 @@
 from __future__ import annotations
+import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Optional
 from zoneinfo import ZoneInfo
 
 _JST = ZoneInfo("Asia/Tokyo")
+
+# 「愛知環状線「新豊田」徒歩5分」 — the 交通 text the site itself displays, written
+# by hand per listing. The 沿線 taxonomy is a separate field and the two disagree
+# on 46 of 2,064 listings: one carried a 名鉄名古屋本線「堀田」 term, a station
+# 40km from its own 豊田市 address, which is the station three mails then named
+# (client, 2026-12-13). Where they disagree this text is the one the customer can
+# check against the listing page, so it wins.
+_ACCESS_RE = re.compile(
+    r"(?P<line>[^「『\r\n]*)[「『](?P<station>[^」』\r\n]+)[」』]"
+    r"(?:[^\r\n]*?徒歩\s*(?:約)?\s*(?P<walk>\d+)\s*分)?")
+
+# What _first_int() yields for a listing with no walk time recorded. Never shown:
+# 「徒歩約99999分」 has not reached a mail, and must not.
+_NO_WALK = 99999
+
+
+def parse_access(text: str) -> tuple[str, str, Optional[int]]:
+    """(線名, 駅名, 徒歩分) from the first route in an 交通 text.
+
+    The walk time is optional — a route written without one is still the right
+    station — and a trailing 「駅」 is dropped so the station reads correctly
+    wherever 「駅」 is added back around it.
+    """
+    m = _ACCESS_RE.search(text or "")
+    if not m:
+        return "", "", None
+    station = m.group("station").strip()
+    if len(station) > 1 and station.endswith("駅"):
+        station = station[:-1]
+    walk = m.group("walk")
+    return m.group("line").strip(), station, (int(walk) if walk else None)
 
 # A first mail that is drafted and waiting for someone to press send. It used to
 # read 自動送信可, which an operator scanning the panel reads as 「送信してよい」 —
@@ -75,6 +107,24 @@ class Property:
     @property
     def rent_total(self) -> int:
         return self.rent + self.management_fee
+
+    @property
+    def stated_access(self) -> tuple[str, str, Optional[int]]:
+        """(線名, 駅名, 徒歩分) as the listing page states them.
+
+        Everything a customer is told about the location must come from here,
+        never from the taxonomy fields below: those are shaped for scoring, hold
+        several lines and stations in no meaningful order, and taking the first
+        of each is what named 堀田 for a 豊田市 room. The taxonomy is used only
+        when the listing has no 交通 text at all — 9 of 2,064 — and the walk time
+        is dropped rather than shown as its 99999 placeholder.
+        """
+        line, station, walk = parse_access(self.access)
+        if station:
+            return line, station, walk
+        fallback_walk = (self.walk_minutes
+                         if 0 < self.walk_minutes < _NO_WALK else None)
+        return self.train_line, self.nearest_station, fallback_walk
 
     @property
     def municipality(self) -> str:

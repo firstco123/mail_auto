@@ -373,15 +373,19 @@ class EmailAssembler:
 
     @staticmethod
     def _station_text(prop: Property | None) -> str:
-        """`名鉄本線「牛田」徒歩20分` -> `名鉄本線「牛田」`, with no label."""
+        """`名鉄本線「牛田」徒歩20分` -> `名鉄本線「牛田」`, with no label.
+
+        Reads `stated_access`, the same source the AI intro is given. These were
+        two separate readings of the same fact until 2026-12-13, when the 最寄駅
+        line said 愛知環状線「新豊田」 while the prose beside it said 名鉄名古屋
+        本線「堀田」 — one mail, two stations, both from this system.
+        """
         if prop is None:
             return ""
-        m = re.search(r"([^「\r\n]+)「([^」]+)」", prop.access or "")
-        if m:
-            return f"{m.group(1).strip()}「{m.group(2).strip()}」"
-        if prop.train_line:
-            return f"{prop.train_line}「{prop.nearest_station or ''}」"
-        return ""
+        line, station, _ = prop.stated_access
+        if not station:
+            return ""
+        return f"{line}「{station}」" if line else f"「{station}」"
 
     @classmethod
     def _station_line(cls, prop: Property | None) -> str:
