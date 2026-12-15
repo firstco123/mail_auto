@@ -124,16 +124,19 @@ class PropertyScorer:
             "train_line": p.train_line,
             # A listing sits on every line and station it is tagged with, so
             # the single-valued fields above would miss a genuine match on the
-            # second of them.
-            "stations": frozenset(p.stations or ([p.nearest_station]
-                                                 if p.nearest_station else [])),
-            "train_lines": frozenset(p.train_lines or ([p.train_line]
-                                                       if p.train_line else [])),
+            # second of them. Both come from the 「交通」 text where the listing
+            # has one, and from the taxonomy only where it has none: the
+            # taxonomy omits a station the text names on 186 listings and adds
+            # one the text does not on 69 (client, 2026-12-15).
+            "stations": p.match_stations,
+            "train_lines": p.match_lines,
             "city": p.city,
             # Proximity uses this, not `city`: the taxonomy's 「愛知 その他エリア」
             # is a catch-all spanning 知立市, 豊田市 and 豊明市.
             "municipality": p.municipality,
-            "walk_minutes": p.walk_minutes,
+            # The 「交通」 text's own figure, not the taxonomy's 5/10/15/20
+            # banding, which matched it on only 331 of 2,064 listings.
+            "walk_minutes": p.match_walk,
             "category_str": " ".join(p.category),
             # Held as sets so each cap limits *distinct* matches; the substring
             # scan this replaces could score one category more than once.
@@ -229,10 +232,10 @@ class PropertyScorer:
         # An unknown station must not count as a match. Comparing the scalar
         # fields made "" == "" true for every candidate, which handed out this
         # tier unconditionally and suppressed the 沿線 tier underneath it.
-        want_stations = frozenset(inq.stations or (
-            [inq.nearest_station] if inq.nearest_station else []))
-        want_lines = frozenset(inq.train_lines or (
-            [inq.train_line] if inq.train_line else []))
+        # Read the same way as the candidates, or the two sides would compare
+        # a 「交通」-text station against a taxonomy one and agree on neither.
+        want_stations = inq.match_stations
+        want_lines = inq.match_lines
         same_station = df["stations"].apply(lambda s: bool(s & want_stations))
         same_line = df["train_lines"].apply(lambda s: bool(s & want_lines))
         df.loc[same_station, "score"] += 100

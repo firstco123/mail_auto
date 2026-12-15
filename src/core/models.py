@@ -5,6 +5,8 @@ from datetime import datetime
 from typing import Optional
 from zoneinfo import ZoneInfo
 
+from . import rail
+
 _JST = ZoneInfo("Asia/Tokyo")
 
 # 「愛知環状線「新豊田」徒歩5分」 — the 交通 text the site itself displays, written
@@ -13,30 +15,25 @@ _JST = ZoneInfo("Asia/Tokyo")
 # 40km from its own 豊田市 address, which is the station three mails then named
 # (client, 2026-12-13). Where they disagree this text is the one the customer can
 # check against the listing page, so it wins.
-_ACCESS_RE = re.compile(
-    r"(?P<line>[^「『\r\n]*)[「『](?P<station>[^」』\r\n]+)[」』]"
-    r"(?:[^\r\n]*?徒歩\s*(?:約)?\s*(?P<walk>\d+)\s*分)?")
-
-# What _first_int() yields for a listing with no walk time recorded. Never shown:
-# 「徒歩約99999分」 has not reached a mail, and must not.
-_NO_WALK = 99999
+#
+# Parsing, the line-name vocabulary and the bus-stop rule live in `rail`.
+_NO_WALK = rail.NO_WALK
 
 
 def parse_access(text: str) -> tuple[str, str, Optional[int]]:
-    """(線名, 駅名, 徒歩分) from the first route in an 交通 text.
+    """(線名, 駅名, 徒歩分) from the first rail route in an 交通 text.
 
     The walk time is optional — a route written without one is still the right
     station — and a trailing 「駅」 is dropped so the station reads correctly
-    wherever 「駅」 is added back around it.
+    wherever 「駅」 is added back around it. Bus stops are not routes: three
+    listings open with 「[ バス ]「名鉄バス　和泉中」停徒歩3分」, and reading that
+    as a station would have a mail name a bus stop as 「◯◯駅」.
     """
-    m = _ACCESS_RE.search(text or "")
-    if not m:
+    routes = rail.parse_routes(text)
+    if not routes:
         return "", "", None
-    station = m.group("station").strip()
-    if len(station) > 1 and station.endswith("駅"):
-        station = station[:-1]
-    walk = m.group("walk")
-    return m.group("line").strip(), station, (int(walk) if walk else None)
+    first = routes[0]
+    return first.line, first.station, first.walk
 
 # A first mail that is drafted and waiting for someone to press send. It used to
 # read 自動送信可, which an operator scanning the panel reads as 「送信してよい」 —
@@ -125,6 +122,54 @@ class Property:
         fallback_walk = (self.walk_minutes
                          if 0 < self.walk_minutes < _NO_WALK else None)
         return self.train_line, self.nearest_station, fallback_walk
+
+    # ── 類似物件の選定が読む交通情報 ──────────────────────────────────────
+    # 文面と同じく「交通」欄を優先する（客先指示 2026-12-15）。選定は複数の駅・
+    # 沿線すべてを対象にするため集合で返し、「交通」欄が未入力のときに限って
+    # タクソノミーを補助的に参照する。配点そのものは変えていない。
+
+    @property
+    def match_stations(self) -> frozenset[str]:
+        """照合に使う駅の集合。"""
+        routes = rail.parse_routes(self.access)
+        if routes:
+            return frozenset(r.station for r in routes if r.station)
+        # `stations` is empty on a snapshot taken before the list was recorded,
+        # and the scalar field is then all there is.
+        source = self.stations or ([self.nearest_station]
+                                   if self.nearest_station else [])
+        return frozenset(rail.canonical_station(s) for s in source
+                         if rail.canonical_station(s))
+
+    @property
+    def match_lines(self) -> frozenset[str]:
+        """照合に使う路線の集合。表記揺れを吸収した正準名で持つ。
+
+        対応表にない表記は落とす。別路線を同一と判定するくらいなら、その物件に
+        ついて同一沿線の加点を見送るほうが安全である。
+        """
+        routes = rail.parse_routes(self.access)
+        if routes:
+            return frozenset(r.canonical for r in routes if r.canonical)
+        legacy = self.train_lines or ([self.train_line]
+                                      if self.train_line else [])
+        return frozenset(name for name in
+                         (rail.canonical_line(l) for l in legacy) if name)
+
+    @property
+    def match_walk(self) -> int:
+        """照合に使う徒歩分数。最寄りの駅までの分数。
+
+        タクソノミー側の `walktime` は実測値ではなく区分値で、「交通」欄の分数と
+        一致したのは 2,064件中 331件しかない（5・10・15・20 に偏る）。だから
+        「交通」欄に経路が書かれていれば、そこに分数が無くても区分値には戻らず、
+        徒歩加点と同点時の並びから外れる番兵を返す。
+        """
+        routes = rail.parse_routes(self.access)
+        if not routes:
+            return self.walk_minutes
+        walks = [r.walk for r in routes if r.walk is not None]
+        return min(walks) if walks else _NO_WALK
 
     @property
     def municipality(self) -> str:
