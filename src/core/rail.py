@@ -91,9 +91,13 @@ _ALIASES = sorted(_CANON, key=len, reverse=True)
 
 # 一行に複数経路が書かれている物件があるため、徒歩分数の捜索を次の 「 までに
 # 限る。限らないと先頭の駅が次の経路の分数を拾う。
-_ROUTE_RE = re.compile(
-    r"(?P<pre>[^「『\r\n]*)[「『](?P<station>[^」』\r\n]+)[」』]"
-    r"(?P<post>[^「『\r\n]*)")
+_STATION_RE = re.compile(r"[「『](?P<station>[^」』\r\n]+)[」』]")
+_LINE_BREAK_RE = re.compile(r"[\r\n]")
+
+# 一つの経路を閉じる所要時間の記述。
+_LEG_TOKEN_RE = re.compile(r"(?:徒歩|バス)\s*(?:約)?\s*\d+\s*分")
+# 直前が「バスN分」で終わるなら、この括弧は降り先のバス停である。
+_BUS_LEG_RE = re.compile(r"バス\s*(?:約)?\s*\d+\s*分$")
 _WALK_RE = re.compile(r"徒歩\s*(?:約)?\s*(?P<walk>\d+)\s*分")
 
 
@@ -110,8 +114,8 @@ _LINE_MAX = 15
 def _match_alias(text: str) -> tuple[str, str]:
     """(ページ上の表記, 正準名)。対応表に無ければ自分自身を正準名とする。
 
-    末尾一致で引く。「交通」欄は一行に経路を連ねることがあり、二番目以降の経路の
-    前置きが「徒歩9分東山線」のようになるため、先頭からの一致では引けない。
+    末尾一致で引く。「地下鉄東山線」のように事業者名を冠した表記も、対応表にある
+    最も長い綴りで引ける。前の経路の残りは parse_routes が落としてから渡す。
 
     対応表に無い表記を捨てずに自分自身へ写すのは、同じ文字列は同じ路線だからで
     ある。これなら表記揺れを吸収しつつ、違う綴りの別路線と一致することはない。
@@ -145,24 +149,53 @@ def canonical_station(name: str) -> str:
     return squashed
 
 
+def _preamble(pre: str) -> str:
+    """この経路自身の前置き。
+
+    一行に経路を連ねた「中央線「大曽根」徒歩5分 名城線「大曽根」徒歩9分」の
+    ような書き方では、二つ目の経路の前に一つ目の所要時間が残る。最後の
+    「徒歩N分」「バスN分」より後ろを取れば、この経路の路線名だけが残る。
+    """
+    end = 0
+    for token in _LEG_TOKEN_RE.finditer(pre):
+        end = token.end()
+    return pre[end:]
+
+
 def _is_bus(pre: str, station: str, post: str) -> bool:
-    return ("バス" in _squash(pre) or "バス" in _squash(station)
+    return ("バス" in _squash(_preamble(pre))
+            or _BUS_LEG_RE.search(_squash(pre)) is not None
+            or "バス" in _squash(station)
             or _squash(post).startswith("停"))
 
 
 def parse_routes(access: str) -> list[Route]:
-    """「交通」欄に書かれた鉄道経路を、書かれている順に。バス停は含めない。"""
+    """「交通」欄に書かれた鉄道経路を、書かれている順に。バス停は含めない。
+
+    駅名の括弧を探し、その前後の地の文を前置き・後置きとして読む。前後を一つの
+    正規表現でまとめて捉らえると、後置きが次の経路の路線名まで食い、一行に経路を
+    連ねた物件の二つ目以降が路線名を失う（2,067件中10経路）。駅と駅の間の地の文は、
+    前の経路の所要時間であり同時に次の経路の路線名でもあるので、両方から読む。
+    行をまたいだ地の文は読まない。
+    """
+    text = access or ""
+    marks = list(_STATION_RE.finditer(text))
     routes: list[Route] = []
-    for match in _ROUTE_RE.finditer(access or ""):
-        pre, station, post = (match.group("pre"), match.group("station"),
-                              match.group("post"))
+    for index, mark in enumerate(marks):
+        head = marks[index - 1].end() if index else 0
+        tail = marks[index + 1].start() if index + 1 < len(marks) else len(text)
+        pre = _LINE_BREAK_RE.split(text[head:mark.start()])[-1]
+        post = _LINE_BREAK_RE.split(text[mark.end():tail])[0]
+        station = mark.group("station")
         if _is_bus(pre, station, post):
             continue
         name = canonical_station(station)
         if not name:
             continue
+        preamble = _preamble(pre)
         walk = _WALK_RE.search(post)
-        routes.append(Route(line=display_line(pre), canonical=canonical_line(pre),
+        routes.append(Route(line=display_line(preamble),
+                            canonical=canonical_line(preamble),
                             station=name,
                             walk=int(walk.group("walk")) if walk else None))
     return routes

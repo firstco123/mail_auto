@@ -120,6 +120,57 @@ class TestReadingTheAccessText(unittest.TestCase):
         self.assertEqual(rail.canonical_station("妙音通駅"), "妙音通")
 
 
+
+class TestRoutesChainedOnOneLine(unittest.TestCase):
+    """一行に経路を連ねた書き方で、二つ目以降が路線名を失わないこと。"""
+
+    def test_the_second_route_keeps_its_own_line_name(self):
+        routes = rail.parse_routes("中央線「大曽根」徒歩5分 名城線「大曽根」徒歩9分")
+        self.assertEqual([r.canonical for r in routes],
+                         ["中央本線", "名古屋市名城線"])
+        self.assertEqual([r.walk for r in routes], [5, 9])
+
+    def test_every_route_on_a_three_route_line_keeps_its_line_name(self):
+        routes = rail.parse_routes(
+            "桜通線「吹上」徒歩1分 桜通線「今池」徒歩13分 東山線「池下」徒歩20分")
+        self.assertEqual([r.canonical for r in routes],
+                         ["名古屋市桜通線", "名古屋市桜通線", "名古屋市東山線"])
+        self.assertEqual([r.walk for r in routes], [1, 13, 20])
+
+    def test_a_chained_route_is_counted_as_its_own_line(self):
+        prop = _prop(1, access="名鉄本線「知立」徒歩11分 三河線「知立」徒歩11分")
+        self.assertEqual(prop.match_lines,
+                         frozenset({"名鉄名古屋本線", "名鉄三河線"}))
+
+    def test_the_previous_route_does_not_pollute_an_unknown_line_name(self):
+        # 対応表に無い表記は自分自身を正準名とする。前の経路の「徒歩10分」が
+        # 残ったままだと「徒歩10分名鉄線」という綴りの路線が生まれてしまう。
+        routes = rail.parse_routes(
+            "東海道線「岡崎」徒歩10分 名鉄線「桜井」徒歩56分")
+        self.assertEqual(routes[1].canonical, "名鉄線")
+        self.assertEqual(routes[1].line, "名鉄線")
+
+
+class TestBusLegsBetweenStations(unittest.TestCase):
+    def test_a_bracket_after_a_bus_leg_is_a_bus_stop(self):
+        # 「停」が付いていなくても、直前が「バス17分」なら降り先のバス停である。
+        routes = rail.parse_routes("東山線「藤が丘」バス17分 「晴丘」徒歩9分")
+        self.assertEqual([r.station for r in routes], ["藤が丘"])
+
+    def test_a_rail_route_after_a_bus_leg_still_counts(self):
+        routes = rail.parse_routes(
+            "東山線「藤が丘」バス17分\r\n「晴丘」停 徒歩9分 瀬戸線「三郷」徒歩30分")
+        self.assertEqual([r.station for r in routes], ["藤が丘", "三郷"])
+        self.assertEqual(routes[1].canonical, "名鉄瀬戸線")
+        self.assertEqual(routes[1].walk, 30)
+
+    def test_the_station_a_bus_leaves_from_is_still_a_station(self):
+        # 「東山線「藤が丘」バス17分」の藤が丘は実在の鉄道駅である。徒歩分数は
+        # 書かれていないので加点の対象にはしない。
+        routes = rail.parse_routes("東山線「藤が丘」バス17分")
+        self.assertEqual(routes[0].station, "藤が丘")
+        self.assertIsNone(routes[0].walk)
+
 class TestWhichSourceTheSelectionReads(unittest.TestCase):
     def test_the_access_text_wins_over_the_taxonomy(self):
         p = _prop(1, access="愛知環状線「新豊田」徒歩5分",
